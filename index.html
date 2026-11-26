@@ -46,6 +46,10 @@
         <h2>المصروف حسب القسم</h2>
         <div id="catBreakdown"></div>
       </div>
+      <div class="card" id="accCard" hidden>
+        <h2>المصروف حسب الحساب / البطاقة</h2>
+        <div id="accBreakdown"></div>
+      </div>
       <div class="card" id="incomeCard">
         <h2>مصادر الدخل</h2>
         <div id="incBreakdown"></div>
@@ -124,12 +128,19 @@
         <p class="hint">لو راتبك بينزل يوم 27 مثلاً، خلّي الشهر يبدأ يوم 27 عشان الحسابات تمشي مع الراتب.</p>
       </div>
       <div class="card">
+        <h2>حساباتي وبطاقاتي</h2>
+        <p class="hint">التطبيق بيعرف كل رسالة جاية من أنهي حساب أو بطاقة من <b>اسم المرسل</b>، أو من آخر 4 أرقام في البطاقة.</p>
+        <div id="accList"></div>
+        <button class="btn small" data-add-acc style="margin-top:8px">＋ إضافة حساب / بطاقة</button>
+      </div>
+      <div class="card">
         <h2>الأقسام</h2>
+        <p class="hint">الأقسام <b>المحايدة</b> (زي "تحويل بين حساباتي") مش بتتحسب دخل ولا مصروف، عشان الفلوس ما تتحسبش مرتين.</p>
         <div id="catList" class="chips"></div>
         <form id="catForm" class="row">
           <input name="icon" maxlength="2" placeholder="🙂" class="icon-input">
           <input name="name" placeholder="اسم القسم" required>
-          <select name="kind"><option value="expense">مصروف</option><option value="income">دخل</option></select>
+          <select name="kind"><option value="expense">مصروف</option><option value="income">دخل</option><option value="transfer">محايد</option></select>
           <button class="btn primary" type="submit">إضافة</button>
         </form>
       </div>

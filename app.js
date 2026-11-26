@@ -15,7 +15,9 @@
     ['shopping', 'تسوق', '🛍️', 'expense'], ['health', 'صحة', '💊', 'expense'], ['transport', 'مواصلات', '🚗', 'expense'],
     ['cash', 'سحب نقدي', '💵', 'expense'], ['transfer_out', 'تحويلات', '↗️', 'expense'], ['other', 'أخرى', '📦', 'expense'],
     ['salary', 'راتب', '💰', 'income'], ['transfer_in', 'تحويل وارد', '↙️', 'income'], ['refund', 'استرداد', '↩️', 'income'],
-    ['other_income', 'دخل آخر', '➕', 'income'],
+    ['other_income', 'دخل آخر', '➕', 'income'], ['personal', 'مصروفي الشخصي', '👛', 'expense'],
+    ['wife', 'من فلوس مراتي', '👩', 'income'],
+    ['own_transfer', 'تحويل بين حساباتي', '🔁', 'transfer'], ['card_payment', 'سداد البطاقة الائتمانية', '💳', 'transfer'],
   ].map(([id, name, icon, kind]) => ({ id, name, icon, kind }));
   const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash' };
   const CUR_LABEL = { SAR: 'ر.س', EGP: 'ج.م', AED: 'د.إ', KWD: 'د.ك', USD: '$', EUR: '€' };
@@ -24,12 +26,22 @@
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 1, txns: [], categories: DEFAULT_CATS.slice(), rules: {}, obligations: [], settings: { startDay: 1, currency: 'SAR' } };
+    return { version: 2, txns: [], categories: DEFAULT_CATS.slice(), rules: {}, obligations: [], accounts: [], settings: { startDay: 1, currency: 'SAR' } };
+  }
+  /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
+  function migrate(s) {
+    const st = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
+    st.accounts = st.accounts || [];
+    if (!(st.version >= 2)) {
+      DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id)) st.categories.push(c); });
+      st.version = 2;
+    }
+    return st;
   }
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (s && s.txns) return Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
+      if (s && s.txns) return migrate(s);
     } catch (e) { /* ignore */ }
     return blank();
   }
@@ -47,6 +59,9 @@
   const monthFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' });
   const shortMonth = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { month: 'short' });
   const cat = (id) => state.categories.find((c) => c.id === id);
+  const acc = (id) => state.accounts.find((a) => a.id === id);
+  const isNeutral = (t) => { const c = cat(t.categoryId); return !!c && c.kind === 'transfer'; };
+  const KIND_NAME = { expense: 'مصروف', income: 'دخل', transfer: 'محايد' };
   const hashRaw = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   let toastTimer;
   function toast(msg) {
@@ -65,8 +80,28 @@
   const inPeriod = (t, p) => { const d = L.parseDate(t.date); return d >= p.start && d < p.end; };
 
   // ---------- التصنيف والتعلّم ----------
+  const senderKey = (s) => String(s || '').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const listOf = (v) => String(v || '').split(/[,،\n]/).map((x) => x.trim()).filter(Boolean);
+
+  /** الحساب/البطاقة: آخر 4 أرقام البطاقة الأول (أدق)، وبعدين اسم المرسل */
+  function matchAccount(t) {
+    if (t.card) {
+      const a = state.accounts.find((a) => (a.cards || []).includes(t.card));
+      if (a) return a;
+    }
+    const k = senderKey(t.sender);
+    if (k) return state.accounts.find((a) => (a.senders || []).some((x) => senderKey(x) === k)) || null;
+    return null;
+  }
+  function reassignAccounts() {
+    state.txns.forEach((t) => { if (!t.accountLocked) { const a = matchAccount(t); t.accountId = a ? a.id : null; } });
+  }
+  const catFits = (c, t) => c && (c.kind === t.type || c.kind === 'transfer');
+
   function guessCategory(t) {
     if (state.rules[t.merchantKey]) return state.rules[t.merchantKey];
+    const a = acc(t.accountId);
+    if (a && a.defaultCategoryId && catFits(cat(a.defaultCategoryId), t)) return a.defaultCategoryId;
     return KIND_DEFAULT_CAT[t.kind] || null;
   }
   function learn(merchantKey, categoryId) {
@@ -92,7 +127,7 @@
   /** إضافة رسائل: ترجع {added:[], dups, skipped:[]} */
   function importMessages(texts) {
     const known = new Set(state.txns.map((t) => hashRaw(t.raw)).filter(Boolean));
-    const res = { added: [], dups: 0, skipped: [], paid: [] };
+    const res = { added: [], dups: 0, skipped: [], paid: [], newAccounts: [] };
     for (const raw of texts) {
       const r = P.parse(raw, { defaultCurrency: state.settings.currency });
       if (!r.ok) { res.skipped.push(r); continue; }
@@ -102,7 +137,16 @@
       const t = {
         id: uid(), date: r.date, type: r.type, kind: r.kind, amount: r.amount, currency: r.currency,
         merchant: r.merchant, merchantKey: r.merchantKey, card: r.card, balance: r.balance, raw: r.raw, source: 'sms',
+        sender: r.sender || '',
       };
+      let a = matchAccount(t);
+      if (!a && t.sender) {
+        // مرسل جديد: نعمله حساب باسمه، والمستخدم يسمّيه بعدين
+        a = { id: uid(), name: t.sender, icon: '🏦', senders: [t.sender], cards: [], defaultCategoryId: '', auto: true };
+        state.accounts.push(a);
+        res.newAccounts.push(a.name);
+      }
+      t.accountId = a ? a.id : null;
       t.categoryId = guessCategory(t);
       const o = linkToObligation(t);
       if (o) res.paid.push(o.name);
@@ -122,9 +166,11 @@
 
   function totals(p) {
     const list = state.txns.filter((t) => inPeriod(t, p));
-    const inc = list.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
-    const exp = list.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-    return { list, inc, exp, net: inc - exp };
+    const counted = list.filter((t) => !isNeutral(t));
+    const inc = counted.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
+    const exp = counted.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
+    const moved = list.filter(isNeutral).reduce((a, t) => a + (t.type === 'expense' ? t.amount : 0), 0);
+    return { list, counted, inc, exp, net: inc - exp, moved };
   }
 
   function oblTotals() {
@@ -137,33 +183,39 @@
     }, { expected: 0, saved: 0, shortfall: 0, late: 0 });
   }
 
-  function breakdown(list, type) {
+  function breakdown(list, type, keyFn, labelFn) {
     const by = new Map();
-    list.filter((t) => t.type === type).forEach((t) => {
-      const k = t.categoryId || '__none';
+    list.filter((t) => t.type === type && !isNeutral(t)).forEach((t) => {
+      const k = keyFn ? keyFn(t) : t.categoryId || '__none';
       by.set(k, (by.get(k) || 0) + t.amount);
     });
     const total = [...by.values()].reduce((a, b) => a + b, 0);
     const rows = [...by.entries()].sort((a, b) => b[1] - a[1]);
     if (!rows.length) return '<div class="empty">مفيش عمليات في الفترة دي</div>';
     return rows.map(([id, v]) => {
-      const c = cat(id);
+      const c = labelFn ? labelFn(id) : cat(id);
       const pct = total ? Math.round((v / total) * 100) : 0;
-      return `<div class="bar-row" data-cat="${esc(id)}">
-        <div class="label"><span>${c ? esc(c.icon) : '❓'}</span><span>${c ? esc(c.name) : 'غير مصنّف'}</span></div>
+      return `<div class="bar-row" ${labelFn ? `data-acc="${esc(id)}"` : `data-cat="${esc(id)}"`}>
+        <div class="label"><span>${c ? esc(c.icon) : '❓'}</span><span>${c ? esc(c.name) : labelFn ? 'حساب مش محدد' : 'غير مصنّف'}</span></div>
         <div class="val">${money(v)}<small>${pct}%</small></div>
         <div class="bar"><i style="width:${pct}%;${c ? '' : 'background:var(--warn)'}"></i></div></div>`;
     }).join('');
   }
 
   function renderHome() {
-    const { list, inc, exp, net } = totals(period);
+    const { list, inc, exp, net, moved } = totals(period);
     $('#sumIncome').innerHTML = money(inc);
     $('#sumExpense').innerHTML = money(exp);
     $('#sumNet').innerHTML = money(net);
     $('#sumNet').classList.toggle('neg', net < 0);
     $('#catBreakdown').innerHTML = breakdown(list, 'expense');
     $('#incBreakdown').innerHTML = breakdown(list, 'income');
+    const ac = $('#accCard');
+    if (state.accounts.length) {
+      ac.hidden = false;
+      $('#accBreakdown').innerHTML = breakdown(list, 'expense', (t) => t.accountId || '__none', acc) +
+        (moved ? `<div class="hint" style="margin:6px 0 0">🔁 حوّلت بين حساباتك ${money(moved)}، ودي مش محسوبة دخل ولا مصروف</div>` : '');
+    } else ac.hidden = true;
 
     const ot = oblTotals();
     const rc = $('#reserveCard');
@@ -189,20 +241,26 @@
   function renderNeeds() {
     const groups = new Map();
     state.txns.filter((t) => !t.categoryId).forEach((t) => {
-      const g = groups.get(t.merchantKey) || { key: t.merchantKey, name: t.merchant, type: t.type, n: 0, sum: 0 };
+      const g = groups.get(t.merchantKey) || { key: t.merchantKey, name: t.merchant, type: t.type, kind: t.kind, n: 0, sum: 0 };
       g.n++; g.sum += t.amount; groups.set(t.merchantKey, g);
     });
     const card = $('#needsCard');
-    if (!groups.size) { card.hidden = true; return; }
+    const newAccs = state.accounts.filter((a) => a.auto);
+    if (!groups.size && !newAccs.length) { card.hidden = true; return; }
     card.hidden = false;
     card.classList.add('alert');
     const arr = [...groups.values()].sort((a, b) => b.sum - a.sum).slice(0, 6);
-    card.innerHTML = `<h2>🧠 علّمني: الأماكن دي تبع إيه؟</h2>
-      <p class="hint">اختار القسم مرة واحدة، وبعد كده أي عملية من نفس المكان هتتصنّف لوحدها.</p>` +
+    card.innerHTML = (newAccs.length ? `<h2>📨 رسائل من مرسل جديد</h2>
+      <p class="hint">سمّي الحساب أو البطاقة اللي بتبعت الرسائل دي (مثلاً "فيزا المشتريات")، وبعد كده أي رسالة منه هتتعرف لوحدها.</p>` +
+      newAccs.map((a) => `<div class="learn"><div class="who"><b>${esc(a.name)}</b>
+        <button class="btn small primary" data-edit-acc="${esc(a.id)}">سمّيه</button></div></div>`).join('') : '') +
+      (groups.size ? `<h2 ${newAccs.length ? 'style="margin-top:14px"' : ''}>🧠 علّمني: الأماكن دي تبع إيه؟</h2>
+      <p class="hint">اختار القسم مرة واحدة، وبعد كده أي عملية من نفس المكان هتتصنّف لوحدها.</p>` : '') +
       arr.map((g) => `<div class="learn" data-key="${esc(g.key)}">
         <div class="who"><b>${esc(g.name)}</b><span>${g.n > 1 ? g.n + ' عمليات · ' : ''}${money(g.sum)}</span></div>
-        <div class="chips">${state.categories.filter((c) => c.kind === g.type).map((c) =>
-          `<button class="chip" data-learn="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}
+        <div class="chips">${state.categories.filter((c) => c.kind === g.type || c.kind === 'transfer')
+          .sort((a, b) => ['transfer', 'deposit'].includes(g.kind) ? (b.kind === 'transfer') - (a.kind === 'transfer') : 0).map((c) =>
+          `<button class="chip ${c.kind === 'transfer' ? 'neutral' : ''}" data-learn="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}
           <button class="chip" data-newcat="${g.type}">＋ قسم جديد</button></div></div>`).join('') +
       (groups.size > 6 ? `<div class="hint">و ${groups.size - 6} أماكن كمان في صفحة العمليات</div>` : '');
   }
@@ -211,7 +269,9 @@
     const q = $('#txnSearch').value.trim().toUpperCase();
     const f = $('#txnFilter').value;
     let list = state.txns.filter((t) => inPeriod(t, period) || (f === 'uncat' && !t.categoryId));
-    if (f === 'income' || f === 'expense') list = list.filter((t) => t.type === f);
+    if (f === 'income' || f === 'expense') list = list.filter((t) => t.type === f && !isNeutral(t));
+    if (f === 'neutral') list = list.filter(isNeutral);
+    if (f.startsWith('acc:')) list = list.filter((t) => (t.accountId || '') === f.slice(4));
     if (f === 'uncat') list = list.filter((t) => !t.categoryId);
     if (q) list = list.filter((t) => (t.merchant || '').toUpperCase().includes(q) || (cat(t.categoryId) || {}).name === $('#txnSearch').value.trim());
     if (!list.length) { $('#txnList').innerHTML = '<div class="empty">مفيش عمليات</div>'; return; }
@@ -220,10 +280,12 @@
       const day = t.date.slice(0, 10);
       if (day !== lastDay) { html += `<div class="day">${dayFmt.format(L.parseDate(day))}</div>`; lastDay = day; }
       const c = cat(t.categoryId);
+      const a = acc(t.accountId);
+      const neutral = isNeutral(t);
       html += `<button class="txn" data-txn="${esc(t.id)}">
         <span class="ic">${c ? esc(c.icon) : '❓'}</span>
-        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''} · ${t.date.slice(11, 16)}</small></span>
-        <span class="amt ${t.type === 'income' ? 'in' : 'out'}">${t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
+        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''}${a ? ' · ' + esc(a.icon + ' ' + a.name) : ''} · ${t.date.slice(11, 16)}</small></span>
+        <span class="amt ${neutral ? 'neutral' : t.type === 'income' ? 'in' : 'out'}">${neutral ? '⇄ ' : t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
     }
     $('#txnList').innerHTML = html;
   }
@@ -268,8 +330,26 @@
     sd.value = state.settings.startDay;
     $('#defCurrency').value = state.settings.currency;
     $('#catList').innerHTML = state.categories.map((c) =>
-      `<span class="chip">${esc(c.icon)} ${esc(c.name)} <small class="hint" style="margin:0">${c.kind === 'income' ? 'دخل' : ''}</small>
+      `<span class="chip">${esc(c.icon)} ${esc(c.name)} <small class="hint" style="margin:0">${c.kind === 'expense' ? '' : KIND_NAME[c.kind]}</small>
        <button type="button" class="x btn ghost small" style="border:0;padding:0 4px" data-delcat="${esc(c.id)}" aria-label="حذف">×</button></span>`).join('');
+    $('#accList').innerHTML = state.accounts.length
+      ? state.accounts.map((a) => {
+        const n = state.txns.filter((t) => t.accountId === a.id).length;
+        const dc = cat(a.defaultCategoryId);
+        return `<div class="learn"><div class="who"><span><b>${esc(a.icon + ' ' + a.name)}</b>
+          <div class="hint" style="margin:0">${[(a.senders || []).length ? 'المرسل: ' + esc(a.senders.join('، ')) : '',
+            (a.cards || []).length ? 'بطاقة: ' + esc(a.cards.join('، ')) : '', dc ? 'القسم: ' + esc(dc.name) : '', n + ' عملية']
+            .filter(Boolean).join(' · ')}</div></span>
+          <button class="btn small ghost" data-edit-acc="${esc(a.id)}">تعديل</button></div></div>`;
+      }).join('')
+      : '<div class="empty">أول ما توصل رسالة فيها اسم المرسل، الحساب هيتضاف هنا لوحده</div>';
+    const fsel = $('#txnFilter');
+    const cur = fsel.value;
+    fsel.innerHTML = `<option value="all">الكل</option><option value="expense">مصروف</option><option value="income">دخل</option>
+      <option value="neutral">تحويلات بين حساباتي</option><option value="uncat">غير مصنّف</option>` +
+      (state.accounts.length ? '<optgroup label="الحساب / البطاقة">' + state.accounts.map((a) =>
+        `<option value="acc:${esc(a.id)}">${esc(a.icon + ' ' + a.name)}</option>`).join('') + '</optgroup>' : '');
+    fsel.value = [...fsel.options].some((o) => o.value === cur) ? cur : 'all';
     const rules = Object.entries(state.rules);
     $('#ruleList').innerHTML = rules.length
       ? rules.sort((a, b) => a[0].localeCompare(b[0])).map(([k, id]) => {
@@ -294,7 +374,8 @@
           <div class="shortcut-box">
             <div><span class="num">---</span> <span class="tip">← اكتبها، وبعدها اضغط سطر جديد (return)</span></div>
             <div>وصلت: <span class="var">التاريخ الحالي</span> <span class="tip">← اكتب "وصلت:" وبعدها اختار ${k('التاريخ الحالي', 'Current Date')} من الشريط اللي فوق الكيبورد، وبعدها سطر جديد</span></div>
-            <div><span class="var">مدخل الاختصار</span> <span class="tip">← اختار ${k('مدخل الاختصار', 'Shortcut Input')} من نفس الشريط</span></div>
+            <div>المرسل: <span class="var">المرسل</span> <span class="tip">← اكتب "المرسل:" وبعدها اختار ${k('مدخل الاختصار', 'Shortcut Input')}، واضغط على الزرار اللي ظهر واختار منه ${k('المرسل', 'Sender')}، وبعدها سطر جديد</span></div>
+            <div><span class="var">مدخل الاختصار</span> <span class="tip">← اختار ${k('مدخل الاختصار', 'Shortcut Input')} مرة تانية، وسيبه زي ما هو (أو اختار ${k('المحتوى', 'Content')})</span></div>
           </div>
           <div class="tip">لو التاريخ الحالي مش ظاهر في الشريط، اضغط ${k('اختيار متغير', 'Select Variable')}. وما تغيّرش تنسيق التاريخ، التطبيق بيفهم أي تنسيق.</div></li>
         <li>اضغط على ${k('مسار الملف', 'File Path')} واكتب <b class="num">masroufi.txt</b>.</li>
@@ -355,9 +436,15 @@
   }
   sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
 
-  function catOptions(type, selected) {
-    return state.categories.filter((c) => c.kind === type)
-      .map((c) => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  function catOptions(type, selected, noNeutral) {
+    const opt = (c) => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`;
+    const neutral = state.categories.filter((c) => c.kind === 'transfer');
+    return state.categories.filter((c) => c.kind === type).map(opt).join('') +
+      (!noNeutral && neutral.length ? '<optgroup label="محايد (مش بيتحسب دخل ولا مصروف)">' + neutral.map(opt).join('') + '</optgroup>' : '');
+  }
+  function accOptions(selected) {
+    return '<option value="">— مش محدد —</option>' + state.accounts.map((a) =>
+      `<option value="${esc(a.id)}" ${a.id === selected ? 'selected' : ''}>${esc(a.icon + ' ' + a.name)}</option>`).join('');
   }
 
   function editTxn(id) {
@@ -371,6 +458,8 @@
         <label>التاريخ<input name="date" type="date" value="${t.date.slice(0, 10)}"></label>
       </div>
       <label>القسم<select name="category"><option value="">— غير مصنّف —</option>${catOptions(t.type, t.categoryId)}</select></label>
+      ${state.accounts.length ? `<label>الحساب / البطاقة<select name="account">${accOptions(t.accountId)}</select></label>` : ''}
+      ${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : ''}
       <label class="check"><input type="checkbox" name="learn" checked> طبّق على كل العمليات من "${esc(t.merchant)}" وافتكره بعد كده</label>
       ${t.raw ? `<div class="raw">${esc(t.raw)}</div>` : ''}
       <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel">إلغاء</button>
@@ -387,6 +476,10 @@
         const d = fd.get('date'); if (d) t.date = d + t.date.slice(10);
         const c = fd.get('category') || null;
         t.categoryId = c;
+        if (fd.has('account')) {
+          const na = fd.get('account') || null;
+          if (na !== (t.accountId || null)) { t.accountId = na; t.accountLocked = true; }
+        }
         if (c && fd.get('learn')) {
           const n = learn(t.merchantKey, c);
           if (n > 0) toast(`اتعلمت 👍 واتصنّفت ${n} عمليات تانية`);
@@ -412,9 +505,50 @@
   function addCategory(name, icon, kind) {
     name = String(name || '').trim();
     if (!name) return null;
-    const c = { id: 'c_' + uid(), name, icon: String(icon || '').trim() || '🏷️', kind: kind === 'income' ? 'income' : 'expense' };
+    const c = { id: 'c_' + uid(), name, icon: String(icon || '').trim() || '🏷️', kind: ['income', 'transfer'].includes(kind) ? kind : 'expense' };
     state.categories.push(c);
     return c;
+  }
+
+  function editAccount(id) {
+    const a = id ? acc(id) : null;
+    const allCats = (sel) => '<option value="">— بدون —</option>' + ['expense', 'income', 'transfer'].map((k) =>
+      `<optgroup label="${KIND_NAME[k]}">` + state.categories.filter((c) => c.kind === k).map((c) =>
+        `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('') + '</optgroup>').join('');
+    openSheet(`<h2>${a ? (a.auto ? 'مرسل جديد: ' + esc(a.name) : 'تعديل الحساب') : 'حساب / بطاقة جديدة'}</h2>
+      <label>اسم الحساب أو البطاقة
+        <span class="row" style="margin:0"><input name="icon" maxlength="2" value="${esc(a ? a.icon : '💳')}" class="icon-input">
+        <input name="name" required value="${esc(a && !a.auto ? a.name : '')}" placeholder="مثلاً: فيزا المشتريات، الحساب الأساسي" data-autofocus></span></label>
+      <label>اسم المرسل في رسائل البنك (لو أكتر من واحد افصل بينهم بفاصلة)
+        <input name="senders" value="${esc(a ? (a.senders || []).join('، ') : '')}" placeholder="AlRajhiBank" dir="auto"></label>
+      <label>آخر 4 أرقام من البطاقة (اختياري، لو نفس البنك بيبعت رسائل لكذا بطاقة)
+        <input name="cards" value="${esc(a ? (a.cards || []).join('، ') : '')}" placeholder="1234" inputmode="numeric" dir="ltr"></label>
+      <label>قسم تلقائي لأي عملية على الحساب ده مكانها مش معروف (اختياري)
+        <select name="defcat">${allCats(a ? a.defaultCategoryId : '')}</select></label>
+      <p class="hint" style="margin:0">مثلاً: لو كل اللي على "فيزا المشتريات" مشتريات، اختار "تسوق". والأماكن اللي التطبيق اتعلمها قبل كده هتفضل على قسمها.</p>
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel" formnovalidate>إلغاء</button>
+        ${a ? '<button class="btn danger" value="delete" formnovalidate style="margin-inline-start:auto">حذف</button>' : ''}</div>`,
+    (fd, action) => {
+      if (action === 'delete') {
+        if (!confirm('حذف الحساب؟ العمليات هتفضل موجودة.')) return false;
+        state.accounts = state.accounts.filter((x) => x.id !== id);
+        state.txns.forEach((t) => { if (t.accountId === id) { t.accountId = null; t.accountLocked = false; } });
+      } else {
+        const x = a || { id: uid() };
+        x.name = String(fd.get('name')).trim() || x.name;
+        x.icon = String(fd.get('icon') || '').trim() || '💳';
+        x.senders = listOf(fd.get('senders'));
+        x.cards = listOf(fd.get('cards')).map((c) => c.replace(/\D/g, '').slice(-4)).filter((c) => c.length === 4);
+        x.defaultCategoryId = fd.get('defcat') || '';
+        x.auto = false;
+        if (!a) state.accounts.push(x);
+        reassignAccounts();
+        let n = 0;
+        state.txns.forEach((t) => { if (t.accountId === x.id && !t.categoryId) { t.categoryId = guessCategory(t); if (t.categoryId) n++; } });
+        if (n) toast(`اتصنّفت ${n} عمليات من ${x.name}`);
+      }
+      save(); render();
+    });
   }
 
   function editObligation(id) {
@@ -531,6 +665,7 @@
     render();
     let msg = `اتضاف ${res.added.length} عملية`;
     if (res.paid.length) msg += ` · اتسجّل دفع: ${res.paid.join('، ')}`;
+    if (res.newAccounts.length) msg += ` · مرسل جديد: ${res.newAccounts.join('، ')}`;
     toast(msg);
     const unknown = res.added.find((t) => !t.categoryId);
     if (res.added.length === 1 && unknown) { show('home'); setTimeout(() => editTxn(unknown.id), 300); }
@@ -590,7 +725,7 @@
   $('#installCard').hidden = standalone;
 
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-txn],[data-learn],[data-newcat],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    const el = e.target.closest('[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
     if (d.txn) editTxn(d.txn);
@@ -602,6 +737,12 @@
     } else if (d.newcat) {
       const key = el.closest('[data-key]').dataset.key;
       newCategory(d.newcat, (c) => learn(key, c.id));
+    } else if (d.editAcc) editAccount(d.editAcc);
+    else if (d.addAcc !== undefined) editAccount(null);
+    else if (d.acc !== undefined) {
+      $('#txnSearch').value = '';
+      $('#txnFilter').value = d.acc === '__none' ? 'all' : 'acc:' + d.acc;
+      renderTxns(); show('txns');
     } else if (d.editObl) editObligation(d.editObl);
     else if (d.saveObl) saveForObligation(d.saveObl);
     else if (d.payObl) payObligation(d.payObl);
@@ -669,7 +810,7 @@
       const s = JSON.parse(await f.text());
       if (!s || !Array.isArray(s.txns)) throw new Error('bad');
       if (!confirm(`استيراد ${s.txns.length} عملية؟ البيانات الحالية هتتستبدل.`)) return;
-      state = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
+      state = migrate(s);
       save(); period = L.periodFor(new Date(), state.settings.startDay); render(); toast('اتستوردت النسخة ✔');
     } catch (err) { toast('الملف ده مش نسخة صحيحة'); }
     e.target.value = '';

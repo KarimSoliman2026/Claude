@@ -118,6 +118,14 @@
         : kind === 'transfer'
         ? [TO_LABEL, MERCHANT_LABELS]
         : [MERCHANT_LABELS, FROM_LABEL, TO_LABEL];
+    // تحويل لرقم حساب من غير اسم: نميّزه بآخر 4 أرقام (عشان تقدر تعلّم "ده حسابي الشخصي")
+    const digitsAfter = (re) => {
+      const m = re.exec(text);
+      const d = m && (m[1].match(/\d{3,}/g) || []).pop();
+      return m && !/[\p{L}]{2,}/u.test(m[1].replace(/SA|IBAN|حساب|رقم|account|no/gi, '')) && d ? d.slice(-4) : '';
+    };
+    if (kind === 'transfer') { const d = digitsAfter(TO_LABEL); if (d) return 'تحويل إلى ' + d; }
+    if (kind === 'deposit') { const d = digitsAfter(FROM_LABEL); if (d) return 'تحويل من ' + d; }
     for (const re of tries) {
       const m = re.exec(text);
       if (m) {
@@ -130,6 +138,8 @@
   }
 
   function merchantKey(name) {
+    const acct = /^\s*تحويل\s+(إلى|الى|من)\s+(\d{4})\s*$/.exec(String(name || ''));
+    if (acct) return 'تحويل ' + (acct[1] === 'من' ? 'من' : 'الي') + ' ' + acct[2];
     const k = String(name || '')
       .toUpperCase()
       .replace(/[أإآ]/g, 'ا')
@@ -225,6 +235,9 @@
     let text = normDigits(raw).trim();
     const out = { ok: false, raw: String(raw || '').trim() };
     // سطر "وصلت: yyyy-mm-dd hh:mm" بيضيفه اختصار الأيفون = وقت استلام الرسالة
+    // سطر "المرسل: ..." بيضيفه اختصار الأيفون = اسم البنك/الجهة اللي بعتت الرسالة
+    let sender = '';
+    text = text.replace(/^\s*(?:المرسل|sender)\s*[:：]\s*([^\n]*)(?:\n|$)/im, (_, v) => { sender = v.trim(); return ''; }).trim();
     let received = null;
     text = text.replace(/^\s*(?:وصلت|وصل|received|date)\s*[:：]?([^\n]*)(?:\n|$)/im, (all, rest) => {
       received = parseLooseDate(rest);
@@ -255,6 +268,7 @@
       merchant,
       merchantKey: merchantKey(merchant),
       date: toLocalISO(extractDate(text, received || opts.now)),
+      sender,
       card: extractCard(text),
       balance: bal ? bal.value : null,
     });

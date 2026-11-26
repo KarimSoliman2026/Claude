@@ -76,6 +76,20 @@ assert.strictEqual(r1.date, '2026-11-20T19:45');
 assert.strictEqual(r1.merchant, 'ZAID');
 assert.strictEqual(P.parse(parts[1], { now }).date, '2026-11-21T08:05');
 pass += 3;
+// سطر المرسل من الاختصار
+let rs = P.parse('---\nوصلت: Nov 25, 2026 at 2:30 PM\nالمرسل: SNB-AlAhli\nPurchase SAR 50 at NOON', { now });
+assert.strictEqual(rs.sender, 'SNB-AlAhli');
+assert.strictEqual(rs.merchant, 'NOON');
+// تحويل لرقم حساب: يتميّز بآخر 4 أرقام
+rs = P.parse('حوالة صادرة\nمبلغ: 1,500 SAR\nمن: 4321\nالى: SA0380000000608010167519', { now });
+assert.strictEqual(rs.merchant, 'تحويل إلى 7519');
+assert.strictEqual(rs.merchantKey, 'تحويل الي 7519');
+rs = P.parse('حوالة واردة\nمبلغ: 2,000 SAR\nمن: 8899\nالى: 4321', { now });
+assert.strictEqual(rs.merchant, 'تحويل من 8899');
+// تحويل باسم شخص يفضل بالاسم
+rs = P.parse('حوالة واردة\nمبلغ: 700 SAR\nمن: SARA AHMED\nالى: 4321', { now });
+assert.strictEqual(rs.merchant, 'SARA AHMED');
+pass += 6;
 // تنسيقات "التاريخ الحالي" الافتراضية في الأيفون
 const iso = (d) => d && P.parse('وصلت: ' + d + '\nPurchase SAR 5 at X', { now }).date;
 assert.strictEqual(iso('Nov 25, 2026 at 2:30 PM'), '2026-11-25T14:30');

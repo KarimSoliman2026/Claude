@@ -230,3 +230,6 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .shortcut-box { background: var(--bg); border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; margin: 6px 0; display: grid; gap: 6px; }
 .shortcut-box .tip { display: block; }
 .var { background: #3b82f6; color: #fff; border-radius: 6px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
+
+.txn .amt.neutral { color: var(--muted); }
+.chip.neutral { border-style: dashed; }
