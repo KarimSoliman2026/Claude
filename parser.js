@@ -182,8 +182,12 @@
 
   function parse(raw, opts) {
     opts = opts || {};
-    const text = normDigits(raw).trim();
+    let text = normDigits(raw).trim();
     const out = { ok: false, raw: String(raw || '').trim() };
+    // سطر "وصلت: yyyy-mm-dd hh:mm" بيضيفه اختصار الأيفون = وقت استلام الرسالة
+    let received = null;
+    text = text.replace(/^\s*(?:وصلت|received)\s*[:：]?\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2})[:.](\d{2})[^\n]*(?:\n|$)/im,
+      (_, y, mo, d, h, mi) => { received = new Date(+y, mo - 1, +d, +h, +mi); return ''; }).trim();
     if (!text) { out.reason = 'رسالة فارغة'; return out; }
     for (const s of SKIP_RULES) if (s.re.test(text)) { out.reason = s.reason; return out; }
 
@@ -208,7 +212,7 @@
       currency: main.currency || (bal && bal.currency) || opts.defaultCurrency || 'SAR',
       merchant,
       merchantKey: merchantKey(merchant),
-      date: toLocalISO(extractDate(text, opts.now)),
+      date: toLocalISO(extractDate(text, received || opts.now)),
       card: extractCard(text),
       balance: bal ? bal.value : null,
     });
@@ -216,12 +220,11 @@
   }
 
   // تقسيم نص ملصوق إلى رسائل (سطر فارغ أو --- بين الرسائل)
+  // لو فيه فواصل --- (زي ملف الاختصارات) نقسم عليها بس، غير كده نقسم على السطر الفاضي
   function split(text) {
-    return String(text || '')
-      .replace(/\r/g, '')
-      .split(/\n\s*(?:-{3,}|={3,})?\s*\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const t = '\n' + String(text || '').replace(/\r/g, '') + '\n';
+    const re = /^\s*(?:-{3,}|={3,})\s*$/m.test(t) ? /\n\s*(?:-{3,}|={3,})\s*(?=\n)/ : /\n\s*\n/;
+    return t.split(re).map((s) => s.trim()).filter(Boolean);
   }
 
   const api = { parse, split, merchantKey, normDigits };

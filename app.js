@@ -278,21 +278,27 @@
           <span>${c ? esc(c.icon + ' ' + c.name) : '—'} <button class="btn ghost small" data-delrule="${esc(k)}">نسيان</button></span></div></div>`;
       }).join('')
       : '<div class="empty">لسه التطبيق متعلمش أي تاجر</div>';
-    const base = location.origin + location.pathname;
     $('#autoHelp').innerHTML = `
-      <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسايل، بس تقدر تخلّي "الاختصارات" تبعت كل رسالة من البنك للتطبيق أول ما توصل.</p>
-      <details><summary>📱 أيفون (تطبيق الاختصارات Shortcuts)</summary><ol class="steps">
-        <li>افتح <b>الاختصارات</b> ← <b>الأتمتة</b> ← <b>＋</b> ← <b>رسالة</b>.</li>
-        <li>في "المرسل" اختار اسم البنك (مثلاً AlRajhiBank)، وفعّل <b>تشغيل فوراً</b>.</li>
-        <li>ضيف إجراء <b>ترميز URL</b> واختار له <b>محتوى الرسالة</b>.</li>
-        <li>ضيف إجراء <b>فتح URL</b> واكتب الرابط ده وبعده النص المرمّز:<code class="url">${esc(base)}?sms=</code></li>
-        <li>استخدم التطبيق من سفاري نفسه (مش من أيقونة الشاشة الرئيسية) عشان البيانات تبقى في مكان واحد.</li>
+      <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسائل. الحل: أتمتة في تطبيق <b>الاختصارات</b> تحفظ كل رسالة من البنك في ملف على iCloud في الخلفية من غير ما تفتح حاجة. بعد كده تضغط <b>📥 جلب الرسائل</b> في التطبيق وتختار الملف، والرسائل المتسجلة قبل كده بتتجاهل لوحدها.</p>
+      <details open><summary>① إعداد الأتمتة (مرة واحدة)</summary><ol class="steps">
+        <li>افتح <b>الاختصارات</b> ← تبويب <b>الأتمتة</b> ← <b>＋</b> ← <b>رسالة</b>.</li>
+        <li>اختار <b>الرسالة تحتوي على</b> واكتب كلمة موجودة في كل رسائل بنكك، زي <b>SAR</b> أو <b>مبلغ</b>.
+          <div class="tip">ولو انت مسجّل رقم البنك في جهات الاتصال، تقدر تختار <b>المرسل</b> بدلها.</div></li>
+        <li>اختار <b>تشغيل فوراً</b> واقفل <b>الإشعار عند التشغيل</b>.</li>
+        <li>ضيف إجراء <b>نص</b> واكتب فيه بالترتيب ده (كل حاجة في سطر):
+          <code class="url" style="direction:rtl;text-align:right">---<br>وصلت: [التاريخ الحالي]<br>[مدخل الاختصار]</code>
+          <div class="tip">• <b>التاريخ الحالي</b>: اضغط عليه ← <b>تنسيق التاريخ: مخصص</b> ← اكتب <span class="num">yyyy-MM-dd HH:mm</span><br>• <b>مدخل الاختصار</b>: اضغط عليه واختار <b>المحتوى</b></div></li>
+        <li>ضيف إجراء <b>إلحاق بملف نصي</b> (Append to Text File)، واكتب اسم الملف <b class="num">masroufi.txt</b>، وفعّل <b>إنشاء سطر جديد</b>.</li>
       </ol></details>
-      <details><summary>🤖 أندرويد</summary><ol class="steps">
-        <li><b>أسهل طريقة:</b> افتح التطبيق من كروم واختار "تثبيت التطبيق". بعدها من تطبيق الرسائل: اضغط مطولاً على رسالة البنك ← مشاركة ← <b>مصروفي</b>.</li>
-        <li><b>تلقائي بالكامل:</b> استخدم تطبيق أتمتة زي MacroDroid: المشغّل "استلام SMS" من رقم البنك، والإجراء "فتح موقع" بالرابط ده وبعده نص الرسالة:<code class="url">${esc(base)}?sms={sms_message}</code></li>
+      <details><summary>② الاستخدام اليومي</summary><ol class="steps">
+        <li>افتح التطبيق من أيقونة الشاشة الرئيسية ← <b>📥 جلب الرسائل</b>.</li>
+        <li>اختار <b>iCloud Drive ← Shortcuts ← masroufi.txt</b>. الأيفون بيفتكر المكان ده المرة الجاية.</li>
+        <li>التطبيق هيضيف العمليات الجديدة بس، وهيسألك عن أي مكان لسه ما يعرفوش.</li>
+        <li class="tip">مش لازم تمسح الملف أبداً. ولو كبر قوي، امسح اللي فيه من تطبيق <b>الملفات</b> بعد ما تجيب الرسائل.</li>
       </ol></details>
-      <details><summary>📋 يدوي</summary><p class="hint">انسخ كذا رسالة مرة واحدة والصقها في صفحة "إضافة".</p></details>`;
+      <details><summary>جرّب الأول من غير أتمتة</summary><p class="hint">انسخ رسالة من تطبيق الرسائل (اضغط عليها مطولاً ← نسخ) والصقها في صفحة "إضافة".</p></details>`;
+    const ls = state.settings.lastSync;
+    $('#lastSync').textContent = ls ? 'آخر جلب: ' + dayFmt.format(new Date(ls)) + ' ' + new Date(ls).toTimeString().slice(0, 5) : 'لسه ما جبتش رسائل من ملف الاختصارات';
   }
 
   function renderBadges() {
@@ -509,7 +515,6 @@
   function afterImport(res) {
     render();
     let msg = `اتضاف ${res.added.length} عملية`;
-    if (res.dups) msg += ` · ${res.dups} مكررة`;
     if (res.paid.length) msg += ` · اتسجّل دفع: ${res.paid.join('، ')}`;
     toast(msg);
     const unknown = res.added.find((t) => !t.categoryId);
@@ -550,6 +555,24 @@
     catch (e) { toast('اضغط مطولاً في المربع واختار لصق'); }
   };
   $('#addOblBtn').onclick = () => editObligation(null);
+  $('#smsFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    let text;
+    try { text = await f.text(); } catch (err) { toast('مقدرتش أفتح الملف'); return; }
+    const res = importMessages(P.split(text));
+    state.settings.lastSync = new Date().toISOString();
+    save();
+    if (!res.added.length) {
+      render();
+      toast(res.dups ? 'مفيش رسائل جديدة ✔' : 'مفيش عمليات في الملف ده');
+      return;
+    }
+    afterImport(res);
+  };
+  const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  $('#installCard').hidden = standalone;
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-txn],[data-learn],[data-newcat],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');

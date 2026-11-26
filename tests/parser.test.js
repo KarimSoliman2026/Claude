@@ -66,7 +66,16 @@ for (const s of [
   pass++;
 }
 
-assert.strictEqual(P.split('a\nb\n\nc\n---\nd').length, 3);
+assert.strictEqual(P.split('a\nb\n\nc').length, 2);
+// ملف الاختصارات: فواصل --- وسطر "وصلت"
+const file = '---\nوصلت: ٢٠٢٦-١١-٢٠ ١٩:٤٥\nشراء\nمبلغ: SAR 12\n\nلدى: ZAID\n---\nوصلت: 2026-11-21 08:05\nPurchase SAR 30 at CAFE X\n';
+const parts = P.split(file);
+assert.strictEqual(parts.length, 2);
+const r1 = P.parse(parts[0], { now });
+assert.strictEqual(r1.date, '2026-11-20T19:45');
+assert.strictEqual(r1.merchant, 'ZAID');
+assert.strictEqual(P.parse(parts[1], { now }).date, '2026-11-21T08:05');
+pass += 3;
 assert.strictEqual(P.merchantKey('Zaid  Market #12'), 'ZAID MARKET');
 pass += 2;
 console.log(`✓ ${pass} tests passed`);

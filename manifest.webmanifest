@@ -9,11 +9,20 @@
   "background_color": "#f4f6f5",
   "theme_color": "#0f766e",
   "icons": [
-    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
-  ],
-  "share_target": {
-    "action": "./",
-    "method": "GET",
-    "params": { "title": "title", "text": "sms" }
-  }
+    {
+      "src": "icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

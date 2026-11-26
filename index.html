@@ -8,7 +8,9 @@
   <meta name="theme-color" content="#0f766e">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="apple-mobile-web-app-title" content="مصروفي">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -25,6 +27,14 @@
   <main>
     <!-- الرئيسية -->
     <section id="view-home" class="view active">
+      <div class="card alert" id="installCard" hidden>
+        <h2>📲 ثبّت التطبيق على الشاشة الرئيسية</h2>
+        <p class="hint" style="margin:0">في سفاري اضغط زر <b>المشاركة</b> ⬆️ ← <b>إضافة إلى الشاشة الرئيسية</b>، وافتح التطبيق بعد كده من الأيقونة. ده بيحمي بياناتك، لأن سفاري بيمسح بيانات المواقع اللي ما اتفتحتش بقالها 7 أيام.</p>
+      </div>
+      <div class="card sync">
+        <div class="sync-text"><b>رسائل البنك</b><div class="hint" id="lastSync"></div></div>
+        <label class="btn primary">📥 جلب الرسائل<input type="file" id="smsFile" accept=".txt,text/plain" hidden></label>
+      </div>
       <div class="summary">
         <div class="stat income"><span>الدخل</span><b id="sumIncome">0</b></div>
         <div class="stat expense"><span>المصروف</span><b id="sumExpense">0</b></div>
@@ -60,6 +70,7 @@
     <section id="view-add" class="view">
       <div class="card">
         <h2>الصق رسائل البنك</h2>
+        <p class="hint">الأسهل إنك تستخدم زر <b>📥 جلب الرسائل</b> في الرئيسية (شوف الإعدادات). وتقدر برضه تنسخ رسائل من تطبيق الرسائل وتلصقها هنا.</p>
         <p class="hint">تقدر تلصق رسالة واحدة أو أكتر. افصل بين كل رسالة والتانية بسطر فاضي.</p>
         <textarea id="smsInput" rows="8" placeholder="شراء عبر نقاط البيع&#10;مبلغ: SAR 20.00&#10;لدى: ZAID MARKET"></textarea>
         <div class="row">

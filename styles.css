@@ -219,3 +219,8 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .learn .chips { flex-wrap: nowrap; overflow-x: auto; margin-inline: -14px; padding: 2px 14px 6px; scrollbar-width: none; }
 .learn .chips::-webkit-scrollbar { display: none; }
 .learn .chip { flex: none; }
+
+.sync { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sync .hint { margin: 0; }
+.sync .btn { flex: none; }
+.steps .tip { color: var(--muted); font-size: 13px; }
