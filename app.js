@@ -16,9 +16,10 @@
     ['cash', 'سحب نقدي', '💵', 'expense'], ['transfer_out', 'تحويلات', '↗️', 'expense'], ['other', 'أخرى', '📦', 'expense'],
     ['salary', 'راتب', '💰', 'income'], ['transfer_in', 'تحويل وارد', '↙️', 'income'], ['refund', 'استرداد', '↩️', 'income'],
     ['other_income', 'دخل آخر', '➕', 'income'], ['personal', 'مصروفي الشخصي', '👛', 'expense'],
-    ['wife', 'من فلوس مراتي', '👩', 'income'],
+    ['wife', 'سلفة: مراتي', '👩', 'transfer'],
     ['own_transfer', 'تحويل بين حساباتي', '🔁', 'transfer'], ['card_payment', 'سداد البطاقة الائتمانية', '💳', 'transfer'],
-  ].map(([id, name, icon, kind]) => ({ id, name, icon, kind }));
+  ].map(([id, name, icon, kind]) => (id === 'wife' ? { id, name, icon, kind, debtId: 'd_wife' } : { id, name, icon, kind }));
+  const DEFAULT_DEBTS = [{ id: 'd_wife', name: 'مراتي', icon: '👩', direction: 'owe', categoryId: 'wife' }];
   const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash' };
   const CUR_LABEL = { SAR: 'ر.س', EGP: 'ج.م', AED: 'د.إ', KWD: 'د.ك', USD: '$', EUR: '€' };
   const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', manual: 'يدوي' };
@@ -26,7 +27,8 @@
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 2, txns: [], categories: DEFAULT_CATS.slice(), rules: {}, obligations: [], accounts: [], settings: { startDay: 1, currency: 'SAR' } };
+    return { version: 3, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, obligations: [], accounts: [],
+      debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR' } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
   function migrate(s) {
@@ -36,6 +38,17 @@
       DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id)) st.categories.push(c); });
       st.version = 2;
     }
+    if (st.version < 3) {
+      // "من فلوس مراتي" بقت سلفة: مش دخل، بتتسجل عليك لحد ما ترجّعها
+      st.debts = s.debts || [];
+      const w = st.categories.find((c) => c.id === 'wife');
+      if (w && !st.debts.some((d) => d.categoryId === 'wife')) {
+        Object.assign(w, { name: 'سلفة: مراتي', kind: 'transfer', debtId: 'd_wife' });
+        st.debts.push(Object.assign({}, DEFAULT_DEBTS[0]));
+      }
+      st.version = 3;
+    }
+    st.debts = st.debts || [];
     return st;
   }
   function load() {
@@ -62,6 +75,16 @@
   const acc = (id) => state.accounts.find((a) => a.id === id);
   const isNeutral = (t) => { const c = cat(t.categoryId); return !!c && c.kind === 'transfer'; };
   const KIND_NAME = { expense: 'مصروف', income: 'دخل', transfer: 'محايد' };
+  const debtOf = (t) => state.debts.find((d) => d.categoryId && d.categoryId === t.categoryId);
+  /** رصيد السلفة: owe = أنا عليا (اللي جالي − اللي رجّعته)، owed = ليا عند حد */
+  function debtStatus(d) {
+    let inSum = 0, outSum = 0;
+    const list = state.txns.filter((t) => t.categoryId === d.categoryId);
+    list.forEach((t) => { if (t.type === 'income') inSum += t.amount; else outSum += t.amount; });
+    const taken = d.direction === 'owed' ? outSum : inSum;
+    const back = d.direction === 'owed' ? inSum : outSum;
+    return { list, taken, back, balance: Math.round((taken - back) * 100) / 100 };
+  }
   const hashRaw = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   let toastTimer;
   function toast(msg) {
@@ -161,7 +184,7 @@
   // ---------- الرسم ----------
   function render() {
     $('#periodLabel').textContent = periodLabel(period);
-    renderHome(); renderTxns(); renderObl(); renderSettings(); renderBadges(); renderMerchantList();
+    renderHome(); renderTxns(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
   }
 
   function totals(p) {
@@ -169,7 +192,7 @@
     const counted = list.filter((t) => !isNeutral(t));
     const inc = counted.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
     const exp = counted.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-    const moved = list.filter(isNeutral).reduce((a, t) => a + (t.type === 'expense' ? t.amount : 0), 0);
+    const moved = list.filter((t) => isNeutral(t) && !debtOf(t)).reduce((a, t) => a + (t.type === 'expense' ? t.amount : 0), 0);
     return { list, counted, inc, exp, net: inc - exp, moved };
   }
 
@@ -235,6 +258,38 @@
         <button class="btn small" data-go="obl">إضافة قسط</button>`;
     }
     renderNeeds();
+    const owe = state.debts.map((d) => [d, debtStatus(d)]).filter(([, s]) => Math.abs(s.balance) > 0.009);
+    const dc = $('#debtCard');
+    dc.hidden = !owe.length;
+    dc.innerHTML = '<h2>💸 السلف</h2>' + owe.map(([d, s]) =>
+      `<div class="line" data-go="obl"><span>${esc(d.icon)} ${d.direction === 'owed' ? 'ليك عند ' : 'عليك لـ'}${esc(d.name)}</span><b>${money(Math.abs(s.balance))}</b></div>`).join('');
+  }
+
+  function renderDebts() {
+    $('#debtList').innerHTML = state.debts.length ? state.debts.map((d) => {
+      const s = debtStatus(d);
+      const owe = d.direction !== 'owed';
+      const pct = s.taken ? Math.min(100, (s.back / s.taken) * 100) : 0;
+      const hist = s.list.slice(0, 6).map((t) => {
+        const isTake = owe ? t.type === 'income' : t.type === 'expense';
+        return `<div class="hist" data-txn="${esc(t.id)}"><span>${isTake ? (owe ? '⬇️ أخدت' : '⬆️ سلّفت') : (owe ? '⬆️ رجّعت' : '⬇️ رجعلك')}
+          <small>${dateFmt.format(L.parseDate(t.date))}${t.source === 'manual' ? ' · يدوي' : ''}</small></span><b>${money(t.amount)}</b></div>`;
+      }).join('');
+      const status = s.balance > 0.009
+        ? `<div class="status warn">${owe ? 'لسه عليك' : 'لسه ليك'} <b>${money(s.balance)}</b></div>`
+        : s.taken ? `<div class="status ok">✅ ${owe ? 'رجّعت كل اللي عليك' : 'رجعلك كل اللي ليك'}</div>` : '<div class="hint">لسه مفيش حاجة متسجلة</div>';
+      return `<div class="debt">
+        <div class="head"><b>${esc(d.icon)} ${owe ? 'سلفة من' : 'سلفة لـ'} ${esc(d.name)}</b>
+          <button class="btn small ghost" data-edit-debt="${esc(d.id)}">تعديل</button></div>
+        <div class="meta">${owe ? 'أخدت' : 'سلّفت'} ${money(s.taken)} · ${owe ? 'رجّعت' : 'رجعلك'} ${money(s.back)}</div>
+        ${s.taken ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}
+        ${status}
+        ${hist ? `<div class="hist-list">${hist}</div>` : ''}
+        <div class="row">
+          <button class="btn small" data-debt-take="${esc(d.id)}">${owe ? '⬇️ أخدت' : '⬆️ سلّفت'}</button>
+          <button class="btn small primary" data-debt-back="${esc(d.id)}">${owe ? '⬆️ رجّعت' : '⬇️ رجعلي'}</button>
+        </div></div>`;
+    }).join('') : '<div class="empty">مفيش سلف</div>';
   }
 
   /** بطاقة "علّمني": التجار الجدد اللي محتاجين تصنيف */
@@ -331,7 +386,7 @@
     $('#defCurrency').value = state.settings.currency;
     $('#catList').innerHTML = state.categories.map((c) =>
       `<span class="chip">${esc(c.icon)} ${esc(c.name)} <small class="hint" style="margin:0">${c.kind === 'expense' ? '' : KIND_NAME[c.kind]}</small>
-       <button type="button" class="x btn ghost small" style="border:0;padding:0 4px" data-delcat="${esc(c.id)}" aria-label="حذف">×</button></span>`).join('');
+       ${c.debtId ? '' : `<button type="button" class="x btn ghost small" style="border:0;padding:0 4px" data-delcat="${esc(c.id)}" aria-label="حذف">×</button>`}</span>`).join('');
     $('#accList').innerHTML = state.accounts.length
       ? state.accounts.map((a) => {
         const n = state.txns.filter((t) => t.accountId === a.id).length;
@@ -551,6 +606,67 @@
     });
   }
 
+  /** تسجيل يدوي: أخدت/رجّعت (كاش أو تحويل من غير رسالة) */
+  function debtEntry(id, take) {
+    const d = state.debts.find((x) => x.id === id);
+    const owe = d.direction !== 'owed';
+    const type = take === owe ? 'income' : 'expense';
+    const title = owe ? (take ? `أخدت من ${d.name}` : `رجّعت لـ${d.name}`) : (take ? `سلّفت ${d.name}` : `${d.name} رجّعلي`);
+    const s = debtStatus(d);
+    openSheet(`<h2>${esc(title)}</h2>
+      <div class="grid">
+        <label>المبلغ<input name="amount" type="number" step="0.01" min="0.01" required inputmode="decimal" data-autofocus
+          value="${!take && s.balance > 0 ? s.balance : ''}"></label>
+        <label>التاريخ<input name="date" type="date" required value="${L.ymd(new Date())}"></label>
+      </div>
+      <label>ملاحظة (اختياري)<input name="note" placeholder="مثلاً: كاش، لمصاريف البيت"></label>
+      <p class="hint" style="margin:0">لو الفلوس جت أو راحت بتحويل بنكي وفيه رسالة، مش محتاج تسجلها هنا. صنّف الرسالة بس على "${esc(cat(d.categoryId) ? cat(d.categoryId).name : '')}".</p>
+      <div class="row"><button class="btn primary" value="save">تسجيل</button><button class="btn" value="cancel" formnovalidate>إلغاء</button></div>`,
+    (fd) => {
+      const amount = Math.abs(parseFloat(fd.get('amount')));
+      if (!amount) return false;
+      const note = String(fd.get('note') || '').trim();
+      state.txns.push({
+        id: uid(), date: fd.get('date') + 'T12:00', type, kind: 'manual', amount, currency: state.settings.currency,
+        merchant: note || title, merchantKey: '__debt_' + d.id, raw: '', source: 'manual', categoryId: d.categoryId,
+      });
+      state.txns.sort((a, b) => (a.date < b.date ? 1 : -1));
+      save(); render(); toast('اتسجّل ✔');
+    });
+  }
+
+  function editDebt(id) {
+    const d = id ? state.debts.find((x) => x.id === id) : null;
+    openSheet(`<h2>${d ? 'تعديل السلفة' : 'سلفة جديدة'}</h2>
+      <label>مين؟<span class="row" style="margin:0"><input name="icon" maxlength="2" class="icon-input" value="${esc(d ? d.icon : '🤝')}">
+        <input name="name" required value="${esc(d ? d.name : '')}" placeholder="مثلاً: مراتي، أخويا، أحمد" data-autofocus></span></label>
+      <label>نوعها<select name="direction">
+        <option value="owe" ${!d || d.direction !== 'owed' ? 'selected' : ''}>أنا اللي أخدت منه/منها (عليا)</option>
+        <option value="owed" ${d && d.direction === 'owed' ? 'selected' : ''}>أنا اللي سلّفته (ليا)</option></select></label>
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel" formnovalidate>إلغاء</button>
+        ${d ? '<button class="btn danger" value="delete" formnovalidate style="margin-inline-start:auto">حذف</button>' : ''}</div>`,
+    (fd, action) => {
+      if (action === 'delete') {
+        if (!confirm('حذف السلفة؟ العمليات المرتبطة بيها هترجع غير مصنّفة، والتسجيلات اليدوية هتتمسح.')) return false;
+        state.txns = state.txns.filter((t) => !(t.categoryId === d.categoryId && t.source === 'manual'));
+        state.txns.forEach((t) => { if (t.categoryId === d.categoryId) t.categoryId = null; });
+        Object.keys(state.rules).forEach((k) => { if (state.rules[k] === d.categoryId) delete state.rules[k]; });
+        state.categories = state.categories.filter((c) => c.id !== d.categoryId);
+        state.debts = state.debts.filter((x) => x.id !== id);
+      } else {
+        const x = d || { id: uid() };
+        x.name = String(fd.get('name')).trim();
+        x.icon = String(fd.get('icon') || '').trim() || '🤝';
+        x.direction = fd.get('direction') === 'owed' ? 'owed' : 'owe';
+        let c = cat(x.categoryId);
+        if (!c) { c = { id: 'c_' + uid(), kind: 'transfer', debtId: x.id }; state.categories.push(c); x.categoryId = c.id; }
+        c.name = 'سلفة: ' + x.name; c.icon = x.icon;
+        if (!d) state.debts.push(x);
+      }
+      save(); render();
+    });
+  }
+
   function editObligation(id) {
     const o = id ? state.obligations.find((x) => x.id === id) : null;
     const due = o ? o.nextDue : L.ymd(L.addMonths(new Date(), 1));
@@ -725,10 +841,14 @@
   $('#installCard').hidden = standalone;
 
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    const el = e.target.closest('[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
-    if (d.txn) editTxn(d.txn);
+    if (d.debtTake) debtEntry(d.debtTake, true);
+    else if (d.debtBack) debtEntry(d.debtBack, false);
+    else if (d.editDebt) editDebt(d.editDebt);
+    else if (d.addDebt !== undefined) editDebt(null);
+    else if (d.txn) editTxn(d.txn);
     else if (d.learn) {
       const key = el.closest('[data-key]').dataset.key;
       const n = learn(key, d.learn);

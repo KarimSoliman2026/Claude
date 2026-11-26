@@ -41,6 +41,7 @@
         <div class="stat net"><span>المتبقي</span><b id="sumNet">0</b></div>
       </div>
       <div class="card reserve" id="reserveCard"></div>
+      <div class="card reserve" id="debtCard" hidden></div>
       <div class="card" id="needsCard" hidden></div>
       <div class="card">
         <h2>المصروف حسب القسم</h2>
@@ -101,6 +102,12 @@
 
     <!-- الأقساط والالتزامات -->
     <section id="view-obl" class="view">
+      <div class="card">
+        <h2>💸 السلف</h2>
+        <p class="hint">الفلوس اللي بتاخدها سلفة مش بتتحسب دخل، وبتتسجل عليك لحد ما ترجّعها. أي تحويل جاي منها أو رايح لها صنّفه على "سلفة"، والتطبيق هيحسب الباقي لوحده.</p>
+        <div id="debtList"></div>
+        <button class="btn small" data-add-debt style="margin-top:8px">＋ سلفة جديدة (شخص تاني)</button>
+      </div>
       <div class="card">
         <h2>الأقساط والالتزامات</h2>
         <p class="hint">لكل قسط، التطبيق بيحسب المفروض تكون حوّشت كام لحد النهارده، وناقصك كام عشان تعوّض.</p>
@@ -168,7 +175,7 @@
     <button data-view="home" class="active"><span>🏠</span>الرئيسية</button>
     <button data-view="txns"><span>📋</span>العمليات</button>
     <button data-view="add" class="add"><span>＋</span>إضافة</button>
-    <button data-view="obl"><span>🏦</span>الأقساط</button>
+    <button data-view="obl"><span>🏦</span>الالتزامات</button>
     <button data-view="settings"><span>⚙️</span>الإعدادات</button>
   </nav>
 

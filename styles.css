@@ -233,3 +233,17 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 
 .txn .amt.neutral { color: var(--muted); }
 .chip.neutral { border-style: dashed; }
+
+.debt + .debt { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.debt .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.debt .meta { color: var(--muted); font-size: 13px; }
+.debt .progress { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin: 8px 0 4px; }
+.debt .progress i { display: block; height: 100%; background: var(--income); border-radius: 99px; }
+.debt .status { padding: 8px 10px; border-radius: 10px; font-size: 14px; margin: 8px 0; }
+.debt .status.ok { background: var(--ok-soft); }
+.debt .status.warn { background: var(--warn-soft); }
+.hist-list { display: grid; gap: 2px; }
+.hist { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 4px 0; cursor: pointer; }
+.hist small { color: var(--muted); margin-inline-start: 6px; }
+.hist b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#debtCard .line { cursor: pointer; }
