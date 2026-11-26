@@ -1,0 +1,230 @@
+/*
+ * محلل رسائل البنك (SMS) — يتعرف على نوع العملية والمبلغ والتاجر والتاريخ.
+ * يعمل في المتصفح (window.SmsParser) وفي Node (module.exports) للاختبارات.
+ */
+(function (root) {
+  'use strict';
+
+  function normDigits(s) {
+    return String(s || '')
+      .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+      .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+      .replace(/٫/g, '.')
+      .replace(/٬/g, ',')
+      .replace(/\r/g, '')
+      .replace(/[‎‏‪-‮]/g, '');
+  }
+
+  // رسائل لا تمثل عملية مالية منفذة
+  const SKIP_RULES = [
+    { re: /رمز\s*(التحقق|التفعيل|الدخول)|كلمة\s*المرور|\bOTP\b|verification\s*code|passcode|one[-\s]?time/i, reason: 'رمز تحقق' },
+    { re: /مرفوض|رفض|لم\s*تتم|غير\s*ناجح|declined|rejected|insufficient|failed|unsuccessful/i, reason: 'عملية مرفوضة' },
+  ];
+
+  const SALARY_RE = /راتب|رواتب|salary|payroll/i;
+
+  // كل قاعدة: نمط، نوع (دخل/مصروف)، وصف
+  const TYPE_RULES = [
+    { re: /استرداد|مسترد|إرجاع|ارجاع|عكس\s*عملية|refund|reversal|reversed|cashback|كاش\s*باك/i, type: 'income', kind: 'refund' },
+    { re: /حوال[ةه]\s*(محلي[ةه]\s*|داخلي[ةه]\s*|فوري[ةه]\s*|دولي[ةه]\s*)?وارد[ةه]|تحويل\s*وارد|وارد[ةه]|incoming|received|credited|إيداع|ايداع|deposit|إضافة|اضافة|تم\s*إضافة|credit(?!\s*card)/i, type: 'income', kind: 'deposit' },
+    { re: /سحب|withdraw|\bATM\b|صراف/i, type: 'expense', kind: 'withdrawal' },
+    { re: /حوال[ةه]\s*(محلي[ةه]\s*|داخلي[ةه]\s*|فوري[ةه]\s*|دولي[ةه]\s*)?صادر[ةه]|تحويل\s*صادر|صادر[ةه]|transfer\s*(out|to)|outgoing|\bsent\b/i, type: 'expense', kind: 'transfer' },
+    { re: /سداد|فاتور[ةه]|مدفوعات|\bbill\b|sadad|payment/i, type: 'expense', kind: 'bill' },
+    { re: /شراء|مشتريات|purchase|\bPOS\b|نقاط\s*البيع|apple\s*pay|ابل\s*باي|آبل\s*باي|\bmada\b|خصم|debited|\bdebit\b|spent|charged/i, type: 'expense', kind: 'purchase' },
+    { re: /حوال[ةه]|تحويل|transfer/i, type: 'expense', kind: 'transfer' },
+  ];
+
+  const CUR = '(SAR|SR|ر\\.?\\s?س\\.?|ريال|EGP|L\\.?E|جنيه|ج\\.?\\s?م\\.?|USD|US\\$|\\$|دولار|AED|درهم|KWD|دينار|EUR|€|يورو)';
+  const NUM = '(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)';
+  const AMOUNT_PATTERNS = [
+    { re: new RegExp(CUR + '\\s*[:：]?\\s*' + NUM, 'gi'), cur: 1, num: 2 },
+    { re: new RegExp(NUM + '\\s*' + CUR, 'gi'), cur: 2, num: 1 },
+    { re: new RegExp('(?:بمبلغ|مبلغ|المبلغ|قيمة|amount|amt)\\s*[:：]?\\s*' + NUM, 'gi'), cur: 0, num: 1 },
+  ];
+  const BALANCE_RE = /رصيد|الرصيد|المتاح|متاح|balance|\bbal\b|available|\bavl\b|limit|الحد/i;
+
+  function normCurrency(c) {
+    if (!c) return null;
+    const s = c.toUpperCase().replace(/\s|\./g, '');
+    if (/^(SAR|SR|رس|ريال)$/.test(s)) return 'SAR';
+    if (/^(EGP|LE|جنيه|جم)$/.test(s)) return 'EGP';
+    if (/^(USD|US\$|\$|دولار)$/.test(s)) return 'USD';
+    if (/^(AED|درهم)$/.test(s)) return 'AED';
+    if (/^(KWD|دينار)$/.test(s)) return 'KWD';
+    if (/^(EUR|€|يورو)$/.test(s)) return 'EUR';
+    return s;
+  }
+
+  function findAmounts(text) {
+    const found = new Map(); // numIndex -> {value, currency, index}
+    for (const p of AMOUNT_PATTERNS) {
+      p.re.lastIndex = 0;
+      let m;
+      while ((m = p.re.exec(text))) {
+        const numStr = m[p.num];
+        const numIndex = m.index + m[0].lastIndexOf(numStr);
+        const value = parseFloat(numStr.replace(/,/g, ''));
+        if (!isFinite(value) || value <= 0) continue;
+        const prev = found.get(numIndex);
+        const currency = p.cur ? normCurrency(m[p.cur]) : null;
+        if (!prev) found.set(numIndex, { value, currency, index: Math.min(m.index, numIndex), numIndex });
+        else if (!prev.currency && currency) prev.currency = currency;
+      }
+    }
+    const list = [...found.values()].sort((a, b) => a.numIndex - b.numIndex);
+    // سياق كل مبلغ = النص من نهاية المبلغ السابق (أو بداية السطر) حتى المبلغ
+    let lastEnd = 0;
+    for (const a of list) {
+      const lineStart = text.lastIndexOf('\n', a.index) + 1;
+      const from = Math.max(lastEnd, lineStart);
+      a.context = text.slice(from, a.numIndex);
+      a.isBalance = BALANCE_RE.test(a.context);
+      lastEnd = a.numIndex + 1;
+    }
+    return list;
+  }
+
+  function detectType(text) {
+    if (SALARY_RE.test(text)) return { type: 'income', kind: 'salary' };
+    let best = null;
+    TYPE_RULES.forEach((r, order) => {
+      const m = r.re.exec(text);
+      if (m && (!best || m.index < best.index)) best = { index: m.index, order, type: r.type, kind: r.kind };
+    });
+    return best ? { type: best.type, kind: best.kind } : null;
+  }
+
+  const STOP_RE = /(\s+|^)(في|بتاريخ|تاريخ|يوم|بمبلغ|مبلغ|المبلغ|بطاقة|البطاقة|رصيد|الرصيد|المتاح|on|date|amount|card|balance|bal|avl|via|using|with|من\s+بطاقة|عبر)(\s*[:：]|\s+|$).*$/i;
+
+  function cleanMerchant(s) {
+    if (!s) return '';
+    let m = s.split('\n')[0];
+    m = m.replace(STOP_RE, '');
+    m = m.replace(new RegExp(CUR + '\\s*' + NUM + '.*$', 'i'), '');
+    m = m.replace(/[;,،|]\s.*$/, '').replace(/\.\s.*$/, '');
+    m = m.replace(/^[\s:：\-–]+|[\s:：\-–.,،;]+$/g, '');
+    return m.trim().slice(0, 60);
+  }
+
+  const MERCHANT_LABELS = /(?:^|[\s\n])(?:لدى|لدي|عند|في\s+متجر|المتجر|التاجر|اسم\s+التاجر|merchant|at|@|مكان|المكان|location|place)\s*[:：]?\s*([^\n]+)/i;
+  const FROM_LABEL = /(?:^|[\s\n])(?:من|from|المرسل|sender)\s*[:：]\s*([^\n]+)/i;
+  const FROM_LOOSE = /(?:^|[\s\n])(?:من|from)\s+(?!بطاق|حساب|card|account|your)([^\n]+)/i;
+  const TO_LABEL = /(?:^|[\s\n])(?:إلى|الى|الي|to|المستفيد|beneficiary|لصالح)\s*[:：]?\s*([^\n]+)/i;
+
+  function extractMerchant(text, kind) {
+    const tries =
+      kind === 'deposit' || kind === 'refund' || kind === 'salary'
+        ? [FROM_LABEL, MERCHANT_LABELS, FROM_LOOSE]
+        : kind === 'transfer'
+        ? [TO_LABEL, MERCHANT_LABELS]
+        : [MERCHANT_LABELS, FROM_LABEL, TO_LABEL];
+    for (const re of tries) {
+      const m = re.exec(text);
+      if (m) {
+        const c = cleanMerchant(m[1]);
+        // تجاهل لو الناتج رقم بطاقة/حساب فقط
+        if (c && /[\p{L}]/u.test(c) && !/^(بطاقة|حساب|card|account)/i.test(c)) return c;
+      }
+    }
+    return '';
+  }
+
+  function merchantKey(name) {
+    const k = String(name || '')
+      .toUpperCase()
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/[^\p{L}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return k || String(name || '').trim().toUpperCase();
+  }
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+
+  function extractDate(text, now) {
+    now = now || new Date();
+    let y, mo, d, hh = 12, mi = 0, found = false;
+    let m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(text);
+    if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; found = true; }
+    else if ((m = /(?:^|[^\d])(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/.exec(text))) {
+      d = +m[1]; mo = +m[2]; y = +m[3];
+      if (y < 100) y += 2000;
+      if (mo > 12 && d <= 12) { const t = d; d = mo; mo = t; }
+      found = true;
+    } else if ((m = /(?:^|[^\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/.exec(text))) {
+      d = +m[1]; mo = +m[2]; y = now.getFullYear(); found = true;
+    }
+    const t = /(?:^|[^\d])(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?/i.exec(text);
+    if (t) {
+      hh = +t[1]; mi = +t[2];
+      const ap = (t[3] || '').toUpperCase();
+      if ((ap === 'PM' || ap === 'م') && hh < 12) hh += 12;
+      if ((ap === 'AM' || ap === 'ص') && hh === 12) hh = 0;
+    }
+    if (found && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      const dt = new Date(y, mo - 1, d, hh, mi);
+      const diffDays = (dt - now) / 864e5;
+      if (diffDays < 3 && diffDays > -800) return dt;
+    }
+    return now;
+  }
+
+  function extractCard(text) {
+    const m = /(?:بطاق\S*|card|مدى|mada|visa|فيزا|ماستر|master|حساب|account|a\/c)[^\d\n]{0,22}[*xX#]*\s*(\d{4})(?!\d)/i.exec(text);
+    return m ? m[1] : '';
+  }
+
+  function toLocalISO(dt) {
+    return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) + 'T' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
+  }
+
+  function parse(raw, opts) {
+    opts = opts || {};
+    const text = normDigits(raw).trim();
+    const out = { ok: false, raw: String(raw || '').trim() };
+    if (!text) { out.reason = 'رسالة فارغة'; return out; }
+    for (const s of SKIP_RULES) if (s.re.test(text)) { out.reason = s.reason; return out; }
+
+    const amounts = findAmounts(text);
+    const main = amounts.find((a) => !a.isBalance);
+    const bal = amounts.find((a) => a.isBalance);
+    if (!main) { out.reason = 'لم يتم العثور على مبلغ'; return out; }
+
+    const t = detectType(text);
+    if (!t) { out.reason = 'لم يتم التعرف على نوع العملية'; return out; }
+
+    let merchant = extractMerchant(text, t.kind);
+    if (!merchant) {
+      merchant = { salary: 'راتب', withdrawal: 'سحب نقدي', deposit: 'إيداع', refund: 'استرداد', transfer: 'تحويل' }[t.kind] || 'غير معروف';
+    }
+
+    Object.assign(out, {
+      ok: true,
+      type: t.type,
+      kind: t.kind,
+      amount: Math.round(main.value * 100) / 100,
+      currency: main.currency || (bal && bal.currency) || opts.defaultCurrency || 'SAR',
+      merchant,
+      merchantKey: merchantKey(merchant),
+      date: toLocalISO(extractDate(text, opts.now)),
+      card: extractCard(text),
+      balance: bal ? bal.value : null,
+    });
+    return out;
+  }
+
+  // تقسيم نص ملصوق إلى رسائل (سطر فارغ أو --- بين الرسائل)
+  function split(text) {
+    return String(text || '')
+      .replace(/\r/g, '')
+      .split(/\n\s*(?:-{3,}|={3,})?\s*\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  const api = { parse, split, merchantKey, normDigits };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.SmsParser = api;
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>مصروفي</title>
+  <meta name="description" content="متابعة الدخل والمصروفات والأقساط من رسائل البنك">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1>مصروفي</h1>
+    <div class="period">
+      <button class="icon-btn" id="prevPeriod" aria-label="الفترة السابقة">›</button>
+      <span id="periodLabel"></span>
+      <button class="icon-btn" id="nextPeriod" aria-label="الفترة التالية">‹</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- الرئيسية -->
+    <section id="view-home" class="view active">
+      <div class="summary">
+        <div class="stat income"><span>الدخل</span><b id="sumIncome">0</b></div>
+        <div class="stat expense"><span>المصروف</span><b id="sumExpense">0</b></div>
+        <div class="stat net"><span>المتبقي</span><b id="sumNet">0</b></div>
+      </div>
+      <div class="card reserve" id="reserveCard"></div>
+      <div class="card" id="needsCard" hidden></div>
+      <div class="card">
+        <h2>المصروف حسب القسم</h2>
+        <div id="catBreakdown"></div>
+      </div>
+      <div class="card" id="incomeCard">
+        <h2>مصادر الدخل</h2>
+        <div id="incBreakdown"></div>
+      </div>
+    </section>
+
+    <!-- العمليات -->
+    <section id="view-txns" class="view">
+      <div class="filters">
+        <input type="search" id="txnSearch" placeholder="ابحث بالتاجر…">
+        <select id="txnFilter">
+          <option value="all">الكل</option>
+          <option value="expense">مصروف</option>
+          <option value="income">دخل</option>
+          <option value="uncat">غير مصنّف</option>
+        </select>
+      </div>
+      <div id="txnList"></div>
+    </section>
+
+    <!-- إضافة -->
+    <section id="view-add" class="view">
+      <div class="card">
+        <h2>الصق رسائل البنك</h2>
+        <p class="hint">تقدر تلصق رسالة واحدة أو أكتر. افصل بين كل رسالة والتانية بسطر فاضي.</p>
+        <textarea id="smsInput" rows="8" placeholder="شراء عبر نقاط البيع&#10;مبلغ: SAR 20.00&#10;لدى: ZAID MARKET"></textarea>
+        <div class="row">
+          <button class="btn primary" id="parseBtn">حلّل الرسائل</button>
+          <button class="btn ghost" id="pasteBtn">لصق من الحافظة</button>
+          <button class="btn ghost" id="sampleBtn">رسائل تجريبية</button>
+        </div>
+        <div id="parsePreview"></div>
+      </div>
+      <div class="card">
+        <h2>إضافة عملية يدوية (كاش)</h2>
+        <form id="manualForm" class="grid">
+          <label>النوع
+            <select name="type"><option value="expense">مصروف</option><option value="income">دخل</option></select>
+          </label>
+          <label>المبلغ<input name="amount" type="number" step="0.01" min="0" required inputmode="decimal"></label>
+          <label>التاجر / الوصف<input name="merchant" required list="merchantList"></label>
+          <label>التاريخ<input name="date" type="date" required></label>
+          <label>القسم<select name="category" id="manualCat"></select></label>
+          <button class="btn primary" type="submit">إضافة</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- الأقساط والالتزامات -->
+    <section id="view-obl" class="view">
+      <div class="card">
+        <h2>الأقساط والالتزامات</h2>
+        <p class="hint">لكل قسط، التطبيق بيحسب المفروض تكون حوّشت كام لحد النهارده، وناقصك كام عشان تعوّض.</p>
+        <div id="oblTotal"></div>
+      </div>
+      <div id="oblList"></div>
+      <button class="btn primary block" id="addOblBtn">+ إضافة قسط / التزام</button>
+    </section>
+
+    <!-- الإعدادات -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <h2>الإعدادات العامة</h2>
+        <div class="grid">
+          <label>الشهر المالي يبدأ يوم
+            <select id="startDay"></select>
+          </label>
+          <label>العملة الافتراضية
+            <select id="defCurrency">
+              <option value="SAR">ريال سعودي</option><option value="EGP">جنيه مصري</option>
+              <option value="AED">درهم</option><option value="KWD">دينار</option><option value="USD">دولار</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">لو راتبك بينزل يوم 27 مثلاً، خلّي الشهر يبدأ يوم 27 عشان الحسابات تمشي مع الراتب.</p>
+      </div>
+      <div class="card">
+        <h2>الأقسام</h2>
+        <div id="catList" class="chips"></div>
+        <form id="catForm" class="row">
+          <input name="icon" maxlength="2" placeholder="🙂" class="icon-input">
+          <input name="name" placeholder="اسم القسم" required>
+          <select name="kind"><option value="expense">مصروف</option><option value="income">دخل</option></select>
+          <button class="btn primary" type="submit">إضافة</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>التجار اللي اتعلمهم التطبيق</h2>
+        <div id="ruleList"></div>
+      </div>
+      <div class="card">
+        <h2>استقبال الرسائل تلقائياً</h2>
+        <div id="autoHelp"></div>
+      </div>
+      <div class="card">
+        <h2>نسخة احتياطية</h2>
+        <p class="hint">بياناتك محفوظة على جهازك بس. خد نسخة احتياطية كل فترة.</p>
+        <div class="row">
+          <button class="btn primary" id="exportBtn">تصدير نسخة</button>
+          <label class="btn ghost">استيراد نسخة<input type="file" id="importFile" accept="application/json" hidden></label>
+          <button class="btn danger" id="resetBtn">مسح كل البيانات</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-view="home" class="active"><span>🏠</span>الرئيسية</button>
+    <button data-view="txns"><span>📋</span>العمليات</button>
+    <button data-view="add" class="add"><span>＋</span>إضافة</button>
+    <button data-view="obl"><span>🏦</span>الأقساط</button>
+    <button data-view="settings"><span>⚙️</span>الإعدادات</button>
+  </nav>
+
+  <dialog id="sheet"><form method="dialog" id="sheetBody"></form></dialog>
+  <div id="toast" role="status"></div>
+  <datalist id="merchantList"></datalist>
+
+  <script src="parser.js"></script>
+  <script src="logic.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

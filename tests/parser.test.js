@@ -1,0 +1,72 @@
+// تشغيل: node tests/parser.test.js
+const assert = require('assert');
+const P = require('../parser.js');
+const now = new Date(2026, 10, 26, 18, 0);
+
+const cases = [
+  {
+    sms: 'شراء عبر نقاط البيع\nبطاقة: 4321;مدى-ابل باي\nمبلغ: SAR 20.00\nلدى: ZAID MARKET 0023\nفي: 2026-11-25 14:33',
+    exp: { type: 'expense', kind: 'purchase', amount: 20, currency: 'SAR', merchant: 'ZAID MARKET 0023', merchantKey: 'ZAID MARKET', card: '4321', date: '2026-11-25T14:33' },
+  },
+  {
+    sms: 'إيداع راتب\nمبلغ: SAR 12,500.00\nالى: 1234\nالرصيد: SAR 15,320.50\n27/10/26 09:10',
+    exp: { type: 'income', kind: 'salary', amount: 12500, balance: 15320.5, merchant: 'راتب', date: '2026-10-27T09:10' },
+  },
+  {
+    sms: 'PoS Purchase\nAmount: 145.75 SAR\nCard: **9876\nAt: ALDREES PETROL STATION\nDate: 24/11/2026 21:05\nBalance: 3,200.00 SAR',
+    exp: { type: 'expense', kind: 'purchase', amount: 145.75, merchant: 'ALDREES PETROL STATION', card: '9876', balance: 3200 },
+  },
+  {
+    sms: 'سحب صراف\nبطاقة: 4321\nمبلغ: ٥٠٠ ريال\nمكان: ATM ALRAJHI OLAYA\nالمتاح: ٢٬٣٠٠٫٥٠ ريال',
+    exp: { type: 'expense', kind: 'withdrawal', amount: 500, balance: 2300.5, merchant: 'ATM ALRAJHI OLAYA' },
+  },
+  {
+    sms: 'حوالة محلية واردة\nمبلغ: SAR 1,000\nمن: AHMED ALI\nالى: 5566',
+    exp: { type: 'income', kind: 'deposit', amount: 1000, merchant: 'AHMED ALI' },
+  },
+  {
+    sms: 'حوالة صادرة\nمبلغ: 300 SAR\nالى: MOHAMED SAMIR\nرسوم: 0.5 SAR',
+    exp: { type: 'expense', kind: 'transfer', amount: 300, merchant: 'MOHAMED SAMIR' },
+  },
+  {
+    sms: 'Purchase of SAR 89.00 at FITNESS TIME on 20/11/26. Avl Bal SAR 4,100.00',
+    exp: { type: 'expense', kind: 'purchase', amount: 89, merchant: 'FITNESS TIME', balance: 4100 },
+  },
+  {
+    sms: 'تم خصم مبلغ 250 جنيه من بطاقتكم المنتهية ب 1122 لدى كارفور المعادي بتاريخ 22/11/2026',
+    exp: { type: 'expense', kind: 'purchase', amount: 250, currency: 'EGP', merchant: 'كارفور المعادي', card: '1122' },
+  },
+  {
+    sms: 'سداد فاتورة\nمبلغ: SAR 230.40\nالمفوتر: STC\nفي: 2026-11-10',
+    exp: { type: 'expense', kind: 'bill', amount: 230.4 },
+  },
+  {
+    sms: 'استرداد مبلغ SAR 59.00 من: AMAZON.SA',
+    exp: { type: 'income', kind: 'refund', amount: 59, merchant: 'AMAZON.SA' },
+  },
+];
+
+let pass = 0;
+for (const c of cases) {
+  const r = P.parse(c.sms, { now });
+  assert.ok(r.ok, 'not parsed: ' + c.sms + ' -> ' + r.reason);
+  for (const [k, v] of Object.entries(c.exp)) {
+    assert.deepStrictEqual(r[k], v, `${k} mismatch for:\n${c.sms}\n got ${JSON.stringify(r[k])}`);
+  }
+  pass++;
+}
+
+// رسائل يجب تجاهلها
+for (const s of [
+  'رمز التحقق 4821 لعملية شراء بمبلغ 20 SAR لدى ZAID. لا تشاركه',
+  'عملية مرفوضة: رصيد غير كاف لشراء SAR 900 لدى NOON',
+  'مرحبا بك في تطبيق البنك',
+]) {
+  assert.strictEqual(P.parse(s, { now }).ok, false, 'should skip: ' + s);
+  pass++;
+}
+
+assert.strictEqual(P.split('a\nb\n\nc\n---\nd').length, 3);
+assert.strictEqual(P.merchantKey('Zaid  Market #12'), 'ZAID MARKET');
+pass += 2;
+console.log(`✓ ${pass} tests passed`);

@@ -1,0 +1,650 @@
+/* مصروفي — الواجهة والبيانات */
+(function () {
+  'use strict';
+  const P = window.SmsParser;
+  const L = window.Logic;
+  const STORE_KEY = 'masroufi.v1';
+  const $ = (s, el) => (el || document).querySelector(s);
+  const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const DEFAULT_CATS = [
+    ['groceries', 'بقالة', '🛒', 'expense'], ['fuel', 'بنزين', '⛽', 'expense'], ['food', 'مطاعم وكافيهات', '🍔', 'expense'],
+    ['gym', 'جيم', '🏋️', 'expense'], ['installments', 'أقساط', '🏦', 'expense'], ['bills', 'فواتير', '💡', 'expense'],
+    ['shopping', 'تسوق', '🛍️', 'expense'], ['health', 'صحة', '💊', 'expense'], ['transport', 'مواصلات', '🚗', 'expense'],
+    ['cash', 'سحب نقدي', '💵', 'expense'], ['transfer_out', 'تحويلات', '↗️', 'expense'], ['other', 'أخرى', '📦', 'expense'],
+    ['salary', 'راتب', '💰', 'income'], ['transfer_in', 'تحويل وارد', '↙️', 'income'], ['refund', 'استرداد', '↩️', 'income'],
+    ['other_income', 'دخل آخر', '➕', 'income'],
+  ].map(([id, name, icon, kind]) => ({ id, name, icon, kind }));
+  const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash' };
+  const CUR_LABEL = { SAR: 'ر.س', EGP: 'ج.م', AED: 'د.إ', KWD: 'د.ك', USD: '$', EUR: '€' };
+  const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', manual: 'يدوي' };
+
+  // ---------- التخزين ----------
+  let state = load();
+  function blank() {
+    return { version: 1, txns: [], categories: DEFAULT_CATS.slice(), rules: {}, obligations: [], settings: { startDay: 1, currency: 'SAR' } };
+  }
+  function load() {
+    try {
+      const s = JSON.parse(localStorage.getItem(STORE_KEY));
+      if (s && s.txns) return Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
+    } catch (e) { /* ignore */ }
+    return blank();
+  }
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+    catch (e) { toast('⚠️ تعذّر الحفظ على الجهاز — خد نسخة احتياطية'); }
+  }
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { /* ignore */ }
+
+  // ---------- أدوات ----------
+  const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+  const money = (v, cur) => '<span class="num">' + nf.format(Math.round((v || 0) * 100) / 100) + '</span> ' + (CUR_LABEL[cur || state.settings.currency] || cur || '');
+  const dateFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { day: 'numeric', month: 'long' });
+  const dayFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const monthFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' });
+  const shortMonth = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { month: 'short' });
+  const cat = (id) => state.categories.find((c) => c.id === id);
+  const hashRaw = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+  }
+
+  // ---------- الفترة ----------
+  let period = L.periodFor(new Date(), state.settings.startDay);
+  function periodLabel(p) {
+    if (state.settings.startDay === 1) return monthFmt.format(p.start);
+    const last = new Date(p.end); last.setDate(last.getDate() - 1);
+    return dateFmt.format(p.start) + ' – ' + dateFmt.format(last);
+  }
+  const inPeriod = (t, p) => { const d = L.parseDate(t.date); return d >= p.start && d < p.end; };
+
+  // ---------- التصنيف والتعلّم ----------
+  function guessCategory(t) {
+    if (state.rules[t.merchantKey]) return state.rules[t.merchantKey];
+    return KIND_DEFAULT_CAT[t.kind] || null;
+  }
+  function learn(merchantKey, categoryId) {
+    state.rules[merchantKey] = categoryId;
+    let n = 0;
+    state.txns.forEach((t) => { if (t.merchantKey === merchantKey && t.categoryId !== categoryId) { t.categoryId = categoryId; n++; } });
+    return n;
+  }
+
+  function linkToObligation(t) {
+    if (t.type !== 'expense') return null;
+    const o = state.obligations.find((o) => o.merchantKey && o.merchantKey === t.merchantKey);
+    if (!o) return null;
+    const st = L.obligationStatus(o, t.date);
+    const d = L.parseDate(t.date);
+    const windowStart = L.addMonths(L.parseDate(st.cycleStart), 0); windowStart.setDate(windowStart.getDate() - 20);
+    if (d < windowStart) return null;
+    L.payObligation(o, { date: t.date.slice(0, 10), amount: t.amount, txnId: t.id });
+    if (!t.categoryId) t.categoryId = o.categoryId || 'installments';
+    return o;
+  }
+
+  /** إضافة رسائل: ترجع {added:[], dups, skipped:[]} */
+  function importMessages(texts) {
+    const known = new Set(state.txns.map((t) => hashRaw(t.raw)).filter(Boolean));
+    const res = { added: [], dups: 0, skipped: [], paid: [] };
+    for (const raw of texts) {
+      const r = P.parse(raw, { defaultCurrency: state.settings.currency });
+      if (!r.ok) { res.skipped.push(r); continue; }
+      const h = hashRaw(r.raw);
+      if (known.has(h)) { res.dups++; continue; }
+      known.add(h);
+      const t = {
+        id: uid(), date: r.date, type: r.type, kind: r.kind, amount: r.amount, currency: r.currency,
+        merchant: r.merchant, merchantKey: r.merchantKey, card: r.card, balance: r.balance, raw: r.raw, source: 'sms',
+      };
+      t.categoryId = guessCategory(t);
+      const o = linkToObligation(t);
+      if (o) res.paid.push(o.name);
+      state.txns.push(t);
+      res.added.push(t);
+    }
+    state.txns.sort((a, b) => (a.date < b.date ? 1 : -1));
+    save();
+    return res;
+  }
+
+  // ---------- الرسم ----------
+  function render() {
+    $('#periodLabel').textContent = periodLabel(period);
+    renderHome(); renderTxns(); renderObl(); renderSettings(); renderBadges(); renderMerchantList();
+  }
+
+  function totals(p) {
+    const list = state.txns.filter((t) => inPeriod(t, p));
+    const inc = list.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
+    const exp = list.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
+    return { list, inc, exp, net: inc - exp };
+  }
+
+  function oblTotals() {
+    const today = new Date();
+    return state.obligations.reduce((a, o) => {
+      const s = L.obligationStatus(o, today);
+      a.expected += s.expected; a.saved += s.saved; a.shortfall += s.shortfall;
+      if (s.state === 'late') a.late++;
+      return a;
+    }, { expected: 0, saved: 0, shortfall: 0, late: 0 });
+  }
+
+  function breakdown(list, type) {
+    const by = new Map();
+    list.filter((t) => t.type === type).forEach((t) => {
+      const k = t.categoryId || '__none';
+      by.set(k, (by.get(k) || 0) + t.amount);
+    });
+    const total = [...by.values()].reduce((a, b) => a + b, 0);
+    const rows = [...by.entries()].sort((a, b) => b[1] - a[1]);
+    if (!rows.length) return '<div class="empty">مفيش عمليات في الفترة دي</div>';
+    return rows.map(([id, v]) => {
+      const c = cat(id);
+      const pct = total ? Math.round((v / total) * 100) : 0;
+      return `<div class="bar-row" data-cat="${esc(id)}">
+        <div class="label"><span>${c ? esc(c.icon) : '❓'}</span><span>${c ? esc(c.name) : 'غير مصنّف'}</span></div>
+        <div class="val">${money(v)}<small>${pct}%</small></div>
+        <div class="bar"><i style="width:${pct}%;${c ? '' : 'background:var(--warn)'}"></i></div></div>`;
+    }).join('');
+  }
+
+  function renderHome() {
+    const { list, inc, exp, net } = totals(period);
+    $('#sumIncome').innerHTML = money(inc);
+    $('#sumExpense').innerHTML = money(exp);
+    $('#sumNet').innerHTML = money(net);
+    $('#sumNet').classList.toggle('neg', net < 0);
+    $('#catBreakdown').innerHTML = breakdown(list, 'expense');
+    $('#incBreakdown').innerHTML = breakdown(list, 'income');
+
+    const ot = oblTotals();
+    const rc = $('#reserveCard');
+    if (state.obligations.length) {
+      rc.hidden = false;
+      rc.classList.toggle('alert', ot.shortfall > 0);
+      rc.classList.toggle('danger', ot.late > 0);
+      rc.innerHTML = `<h2>🏦 الأقساط</h2>
+        <div class="line"><span>المفروض تكون حوّشت لحد النهارده</span><b>${money(ot.expected)}</b></div>
+        <div class="line"><span>حوّشت فعلاً</span><b>${money(ot.saved)}</b></div>
+        <div class="line"><span>ناقصك عشان تعوّض</span><b>${money(ot.shortfall)}</b></div>
+        <div class="line big"><span>المتبقي بعد التعويض</span><b>${money(net - ot.shortfall)}</b></div>
+        ${ot.late ? `<div>⛔ عندك ${ot.late} قسط متأخر</div>` : ''}`;
+    } else {
+      rc.hidden = false; rc.classList.remove('alert', 'danger');
+      rc.innerHTML = `<h2>🏦 الأقساط</h2><p class="hint">ضيف أقساطك الشهرية أو الربع سنوية عشان التطبيق يتابع معاك التحويش.</p>
+        <button class="btn small" data-go="obl">إضافة قسط</button>`;
+    }
+    renderNeeds();
+  }
+
+  /** بطاقة "علّمني": التجار الجدد اللي محتاجين تصنيف */
+  function renderNeeds() {
+    const groups = new Map();
+    state.txns.filter((t) => !t.categoryId).forEach((t) => {
+      const g = groups.get(t.merchantKey) || { key: t.merchantKey, name: t.merchant, type: t.type, n: 0, sum: 0 };
+      g.n++; g.sum += t.amount; groups.set(t.merchantKey, g);
+    });
+    const card = $('#needsCard');
+    if (!groups.size) { card.hidden = true; return; }
+    card.hidden = false;
+    card.classList.add('alert');
+    const arr = [...groups.values()].sort((a, b) => b.sum - a.sum).slice(0, 6);
+    card.innerHTML = `<h2>🧠 علّمني: الأماكن دي تبع إيه؟</h2>
+      <p class="hint">اختار القسم مرة واحدة، وبعد كده أي عملية من نفس المكان هتتصنّف لوحدها.</p>` +
+      arr.map((g) => `<div class="learn" data-key="${esc(g.key)}">
+        <div class="who"><b>${esc(g.name)}</b><span>${g.n > 1 ? g.n + ' عمليات · ' : ''}${money(g.sum)}</span></div>
+        <div class="chips">${state.categories.filter((c) => c.kind === g.type).map((c) =>
+          `<button class="chip" data-learn="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}
+          <button class="chip" data-newcat="${g.type}">＋ قسم جديد</button></div></div>`).join('') +
+      (groups.size > 6 ? `<div class="hint">و ${groups.size - 6} أماكن كمان في صفحة العمليات</div>` : '');
+  }
+
+  function renderTxns() {
+    const q = $('#txnSearch').value.trim().toUpperCase();
+    const f = $('#txnFilter').value;
+    let list = state.txns.filter((t) => inPeriod(t, period) || (f === 'uncat' && !t.categoryId));
+    if (f === 'income' || f === 'expense') list = list.filter((t) => t.type === f);
+    if (f === 'uncat') list = list.filter((t) => !t.categoryId);
+    if (q) list = list.filter((t) => (t.merchant || '').toUpperCase().includes(q) || (cat(t.categoryId) || {}).name === $('#txnSearch').value.trim());
+    if (!list.length) { $('#txnList').innerHTML = '<div class="empty">مفيش عمليات</div>'; return; }
+    let html = '', lastDay = '';
+    for (const t of list) {
+      const day = t.date.slice(0, 10);
+      if (day !== lastDay) { html += `<div class="day">${dayFmt.format(L.parseDate(day))}</div>`; lastDay = day; }
+      const c = cat(t.categoryId);
+      html += `<button class="txn" data-txn="${esc(t.id)}">
+        <span class="ic">${c ? esc(c.icon) : '❓'}</span>
+        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''} · ${t.date.slice(11, 16)}</small></span>
+        <span class="amt ${t.type === 'income' ? 'in' : 'out'}">${t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
+    }
+    $('#txnList').innerHTML = html;
+  }
+
+  function renderObl() {
+    const today = new Date();
+    const ot = oblTotals();
+    $('#oblTotal').innerHTML = state.obligations.length
+      ? `<div class="reserve"><div class="line"><span>المفروض محوّش</span><b>${money(ot.expected)}</b></div>
+         <div class="line"><span>حوّشت</span><b>${money(ot.saved)}</b></div>
+         <div class="line big"><span>مطلوب منك دلوقتي عشان تعوّض</span><b>${money(ot.shortfall)}</b></div></div>`
+      : '<div class="empty">لسه مضفتش أقساط</div>';
+    $('#oblList').innerHTML = state.obligations.map((o) => {
+      const s = L.obligationStatus(o, today);
+      const pct = o.amount ? Math.min(100, (s.saved / o.amount) * 100) : 0;
+      const exp = o.amount ? Math.min(100, (s.expected / o.amount) * 100) : 0;
+      const freq = { 1: 'شهري', 3: 'ربع سنوي', 6: 'نص سنوي', 12: 'سنوي' }[s.every] || `كل ${s.every} شهور`;
+      let status;
+      if (s.state === 'late') status = `<div class="status late">⛔ القسط متأخر ${-s.daysLeft} يوم! باقي عليك ${money(s.remaining)}</div>`;
+      else if (s.state === 'warn') status = `<div class="status warn">⚠️ ناقصك <b>${money(s.shortfall)}</b> عشان تعوّض الشهور اللي فاتت${
+        s.perMonthAfter > 0 ? `، وبعدها حوّش ${money(s.perMonthAfter)} كل شهر` : ''}</div>`;
+      else status = `<div class="status ok">✅ ماشي تمام — حوّشت ${money(s.saved)} من ${money(o.amount)}${
+        s.remaining > 0 && s.perMonthAfter > 0 ? `، الشهر الجاي حوّش ${money(s.perMonthAfter)}` : ''}</div>`;
+      const days = s.daysLeft >= 0 ? (s.daysLeft === 0 ? 'النهارده' : `بعد ${s.daysLeft} يوم`) : 'فات ميعاده';
+      return `<div class="card obl">
+        <div class="head"><div><b>${esc(o.name)}</b><div class="meta">${money(o.amount)} · ${freq} · نصيب الشهر ${money(s.share)}</div></div>
+          <button class="btn small ghost" data-edit-obl="${esc(o.id)}">تعديل</button></div>
+        <div class="meta">الاستحقاق: ${dateFmt.format(L.parseDate(s.due))} (${days})${o.merchantKey ? ' · بيتدفع تلقائي لما توصل رسالة من ' + esc(o.merchantName || o.merchantKey) : ''}</div>
+        <div class="progress"><i style="width:${pct}%"></i><em style="inset-inline-start:${exp}%"></em></div>
+        ${s.every > 1 ? `<div class="months">${s.slots.map((x) => `<span class="${x.state}">${shortMonth.format(x.start)}</span>`).join('')}</div>` : ''}
+        ${status}
+        <div class="row">
+          <button class="btn primary small" data-save-obl="${esc(o.id)}">💰 شِلت على جنب</button>
+          <button class="btn small" data-pay-obl="${esc(o.id)}">✔ تم الدفع</button>
+        </div></div>`;
+    }).join('');
+  }
+
+  function renderSettings() {
+    const sd = $('#startDay');
+    if (!sd.options.length) for (let i = 1; i <= 28; i++) sd.add(new Option(i, i));
+    sd.value = state.settings.startDay;
+    $('#defCurrency').value = state.settings.currency;
+    $('#catList').innerHTML = state.categories.map((c) =>
+      `<span class="chip">${esc(c.icon)} ${esc(c.name)} <small class="hint" style="margin:0">${c.kind === 'income' ? 'دخل' : ''}</small>
+       <button type="button" class="x btn ghost small" style="border:0;padding:0 4px" data-delcat="${esc(c.id)}" aria-label="حذف">×</button></span>`).join('');
+    const rules = Object.entries(state.rules);
+    $('#ruleList').innerHTML = rules.length
+      ? rules.sort((a, b) => a[0].localeCompare(b[0])).map(([k, id]) => {
+        const c = cat(id);
+        return `<div class="learn"><div class="who"><b>${esc(k)}</b>
+          <span>${c ? esc(c.icon + ' ' + c.name) : '—'} <button class="btn ghost small" data-delrule="${esc(k)}">نسيان</button></span></div></div>`;
+      }).join('')
+      : '<div class="empty">لسه التطبيق متعلمش أي تاجر</div>';
+    const base = location.origin + location.pathname;
+    $('#autoHelp').innerHTML = `
+      <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسايل، بس تقدر تخلّي "الاختصارات" تبعت كل رسالة من البنك للتطبيق أول ما توصل.</p>
+      <details><summary>📱 أيفون (تطبيق الاختصارات Shortcuts)</summary><ol class="steps">
+        <li>افتح <b>الاختصارات</b> ← <b>الأتمتة</b> ← <b>＋</b> ← <b>رسالة</b>.</li>
+        <li>في "المرسل" اختار اسم البنك (مثلاً AlRajhiBank)، وفعّل <b>تشغيل فوراً</b>.</li>
+        <li>ضيف إجراء <b>ترميز URL</b> واختار له <b>محتوى الرسالة</b>.</li>
+        <li>ضيف إجراء <b>فتح URL</b> واكتب الرابط ده وبعده النص المرمّز:<code class="url">${esc(base)}?sms=</code></li>
+        <li>استخدم التطبيق من سفاري نفسه (مش من أيقونة الشاشة الرئيسية) عشان البيانات تبقى في مكان واحد.</li>
+      </ol></details>
+      <details><summary>🤖 أندرويد</summary><ol class="steps">
+        <li><b>أسهل طريقة:</b> افتح التطبيق من كروم واختار "تثبيت التطبيق". بعدها من تطبيق الرسائل: اضغط مطولاً على رسالة البنك ← مشاركة ← <b>مصروفي</b>.</li>
+        <li><b>تلقائي بالكامل:</b> استخدم تطبيق أتمتة زي MacroDroid: المشغّل "استلام SMS" من رقم البنك، والإجراء "فتح موقع" بالرابط ده وبعده نص الرسالة:<code class="url">${esc(base)}?sms={sms_message}</code></li>
+      </ol></details>
+      <details><summary>📋 يدوي</summary><p class="hint">انسخ كذا رسالة مرة واحدة والصقها في صفحة "إضافة".</p></details>`;
+  }
+
+  function renderBadges() {
+    const n = state.txns.filter((t) => !t.categoryId).length;
+    const btn = $('.tabs [data-view="txns"]');
+    let b = $('.badge', btn);
+    if (n) { if (!b) { b = document.createElement('i'); b.className = 'badge'; btn.appendChild(b); } b.textContent = n; }
+    else if (b) b.remove();
+    const today = new Date();
+    const late = state.obligations.some((o) => L.obligationStatus(o, today).state !== 'ok');
+    const ob = $('.tabs [data-view="obl"]');
+    let b2 = $('.badge', ob);
+    if (late) { if (!b2) { b2 = document.createElement('i'); b2.className = 'badge'; ob.appendChild(b2); } b2.textContent = '!'; }
+    else if (b2) b2.remove();
+  }
+
+  function renderMerchantList() {
+    const seen = new Map();
+    state.txns.forEach((t) => { if (!seen.has(t.merchantKey)) seen.set(t.merchantKey, t.merchant); });
+    $('#merchantList').innerHTML = [...seen.values()].map((m) => `<option value="${esc(m)}">`).join('');
+    const mc = $('#manualCat');
+    const type = $('#manualForm [name=type]').value;
+    mc.innerHTML = '<option value="">— بدون —</option>' + state.categories.filter((c) => c.kind === type).map((c) => `<option value="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  }
+
+  // ---------- النوافذ ----------
+  const sheet = $('#sheet');
+  function openSheet(html, onSubmit) {
+    const body = $('#sheetBody');
+    body.innerHTML = html;
+    body.onsubmit = (e) => {
+      const btn = e.submitter;
+      if (btn && btn.value === 'cancel') return;
+      if (onSubmit && onSubmit(new FormData(body), btn ? btn.value : '') === false) e.preventDefault();
+    };
+    sheet.showModal();
+    const first = $('input:not([type=checkbox]), select', body);
+    if (first && first.dataset.autofocus !== undefined) first.focus();
+  }
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+  function catOptions(type, selected) {
+    return state.categories.filter((c) => c.kind === type)
+      .map((c) => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  }
+
+  function editTxn(id) {
+    const t = state.txns.find((x) => x.id === id);
+    if (!t) return;
+    openSheet(`<h2>${esc(t.merchant)}</h2>
+      <div class="grid">
+        <label>النوع<select name="type"><option value="expense" ${t.type === 'expense' ? 'selected' : ''}>مصروف</option><option value="income" ${t.type === 'income' ? 'selected' : ''}>دخل</option></select></label>
+        <label>المبلغ<input name="amount" type="number" step="0.01" value="${t.amount}" inputmode="decimal"></label>
+        <label>اسم التاجر<input name="merchant" value="${esc(t.merchant)}"></label>
+        <label>التاريخ<input name="date" type="date" value="${t.date.slice(0, 10)}"></label>
+      </div>
+      <label>القسم<select name="category"><option value="">— غير مصنّف —</option>${catOptions(t.type, t.categoryId)}</select></label>
+      <label class="check"><input type="checkbox" name="learn" checked> طبّق على كل العمليات من "${esc(t.merchant)}" وافتكره بعد كده</label>
+      ${t.raw ? `<div class="raw">${esc(t.raw)}</div>` : ''}
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel">إلغاء</button>
+        <button class="btn danger" value="delete" style="margin-inline-start:auto">حذف</button></div>`,
+    (fd, action) => {
+      if (action === 'delete') {
+        if (!confirm('حذف العملية؟')) return false;
+        state.txns = state.txns.filter((x) => x.id !== id);
+      } else {
+        t.type = fd.get('type');
+        t.amount = Math.abs(parseFloat(fd.get('amount'))) || t.amount;
+        const newName = String(fd.get('merchant')).trim();
+        if (newName && newName !== t.merchant) { t.merchant = newName; t.merchantKey = P.merchantKey(newName); }
+        const d = fd.get('date'); if (d) t.date = d + t.date.slice(10);
+        const c = fd.get('category') || null;
+        t.categoryId = c;
+        if (c && fd.get('learn')) {
+          const n = learn(t.merchantKey, c);
+          if (n > 0) toast(`اتعلمت 👍 واتصنّفت ${n} عمليات تانية`);
+        }
+      }
+      state.txns.sort((a, b) => (a.date < b.date ? 1 : -1));
+      save(); render();
+    });
+    const typeSel = $('#sheetBody [name=type]');
+    typeSel.onchange = () => { $('#sheetBody [name=category]').innerHTML = '<option value="">— غير مصنّف —</option>' + catOptions(typeSel.value); };
+  }
+
+  function newCategory(kind, then) {
+    openSheet(`<h2>قسم جديد</h2>
+      <div class="row"><input name="icon" maxlength="2" placeholder="🙂" class="icon-input"><input name="name" placeholder="اسم القسم" required data-autofocus></div>
+      <div class="row"><button class="btn primary" value="save">إضافة</button><button class="btn" value="cancel" formnovalidate>إلغاء</button></div>`,
+    (fd) => {
+      const c = addCategory(fd.get('name'), fd.get('icon'), kind);
+      if (c && then) then(c);
+      save(); render();
+    });
+  }
+  function addCategory(name, icon, kind) {
+    name = String(name || '').trim();
+    if (!name) return null;
+    const c = { id: 'c_' + uid(), name, icon: String(icon || '').trim() || '🏷️', kind: kind === 'income' ? 'income' : 'expense' };
+    state.categories.push(c);
+    return c;
+  }
+
+  function editObligation(id) {
+    const o = id ? state.obligations.find((x) => x.id === id) : null;
+    const due = o ? o.nextDue : L.ymd(L.addMonths(new Date(), 1));
+    const every = o ? o.everyMonths : 1;
+    openSheet(`<h2>${o ? 'تعديل القسط' : 'قسط / التزام جديد'}</h2>
+      <label>الاسم<input name="name" required value="${esc(o ? o.name : '')}" placeholder="قسط العربية، إيجار، تأمين…"></label>
+      <div class="grid">
+        <label>المبلغ كل مرة<input name="amount" type="number" step="0.01" min="1" required value="${o ? o.amount : ''}" inputmode="decimal"></label>
+        <label>بيتدفع كل<select name="every">${[[1, 'شهر'], [2, 'شهرين'], [3, '3 شهور (ربع سنوي)'], [4, '4 شهور'], [6, '6 شهور'], [12, 'سنة']]
+          .map(([v, l]) => `<option value="${v}" ${v === every ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>ميعاد الدفعة الجاية<input name="due" type="date" required value="${due}"></label>
+        <label>القسم<select name="category">${catOptions('expense', o ? o.categoryId : 'installments')}</select></label>
+      </div>
+      <label>بيتدفع لـ (اختياري — لما توصل رسالة دفع للجهة دي هيتسجّل إنه اتدفع)
+        <input name="merchant" list="merchantList" value="${esc(o ? o.merchantName || '' : '')}" placeholder="مثلاً: TOYOTA FINANCE"></label>
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel" formnovalidate>إلغاء</button>
+        ${o ? '<button class="btn danger" value="delete" formnovalidate style="margin-inline-start:auto">حذف</button>' : ''}</div>`,
+    (fd, action) => {
+      if (action === 'delete') {
+        if (!confirm('حذف القسط؟')) return false;
+        state.obligations = state.obligations.filter((x) => x.id !== id);
+      } else {
+        const x = o || { id: uid(), contributions: [], payments: [] };
+        const oldDue = x.nextDue;
+        x.name = String(fd.get('name')).trim();
+        x.amount = Math.abs(parseFloat(fd.get('amount'))) || 0;
+        x.everyMonths = +fd.get('every') || 1;
+        x.nextDue = fd.get('due');
+        x.dueDay = L.parseDate(x.nextDue).getDate();
+        x.categoryId = fd.get('category') || 'installments';
+        const mn = String(fd.get('merchant') || '').trim();
+        x.merchantName = mn; x.merchantKey = mn ? P.merchantKey(mn) : '';
+        // لو اتغير الميعاد، انقل تحويش الدورة الحالية معاه
+        if (oldDue && oldDue !== x.nextDue) x.contributions.forEach((c) => { if (c.cycleDue === oldDue) c.cycleDue = x.nextDue; });
+        if (!o) state.obligations.push(x);
+        if (x.merchantKey) state.rules[x.merchantKey] = x.categoryId;
+      }
+      save(); render();
+    });
+  }
+
+  function saveForObligation(id) {
+    const o = state.obligations.find((x) => x.id === id);
+    const s = L.obligationStatus(o, new Date());
+    const suggest = s.shortfall > 0 ? s.shortfall : Math.min(s.share, s.remaining) || s.share;
+    openSheet(`<h2>💰 شِلت على جنب لـ ${esc(o.name)}</h2>
+      <p class="hint">حوّشت لحد دلوقتي ${money(s.saved)} من ${money(o.amount)}.${s.shortfall > 0 ? ` المطلوب عشان تعوّض: ${money(s.shortfall)}` : ''}</p>
+      <label>المبلغ<input name="amount" type="number" step="0.01" min="0.01" required value="${Math.round(suggest * 100) / 100}" inputmode="decimal" data-autofocus></label>
+      <div class="row"><button class="btn primary" value="save">تسجيل</button><button class="btn" value="cancel" formnovalidate>إلغاء</button></div>
+      ${(o.contributions || []).filter((c) => c.cycleDue === o.nextDue).length ? `<div class="hint">سجل التحويش في الدورة دي:<br>${o.contributions.filter((c) => c.cycleDue === o.nextDue)
+        .map((c) => `${dateFmt.format(L.parseDate(c.date))}: ${money(c.amount)} <button class="btn ghost small" value="del:${esc(c.id)}" formnovalidate>حذف</button>`).join('<br>')}</div>` : ''}`,
+    (fd, action) => {
+      if (action.startsWith('del:')) {
+        o.contributions = o.contributions.filter((c) => c.id !== action.slice(4));
+      } else {
+        const a = Math.abs(parseFloat(fd.get('amount')));
+        if (!a) return false;
+        o.contributions.push({ id: uid(), date: L.ymd(new Date()), amount: a, cycleDue: o.nextDue });
+        toast('تمام ✅ اتسجّل');
+      }
+      save(); render();
+    });
+  }
+
+  function payObligation(id) {
+    const o = state.obligations.find((x) => x.id === id);
+    if (!confirm(`تسجيل دفع "${o.name}"؟ الميعاد الجاي هيتنقل للدورة اللي بعدها.`)) return;
+    L.payObligation(o, { date: L.ymd(new Date()), amount: o.amount });
+    save(); render();
+    toast('اتسجّل الدفع ✔');
+  }
+
+  // ---------- الاستيراد ----------
+  const SAMPLES = [
+    'إيداع راتب\nمبلغ: SAR 12,500.00\nالى: 4321\nالرصيد: SAR 13,950.00\n{d27} 09:10',
+    'شراء عبر نقاط البيع\nبطاقة: 4321;مدى-ابل باي\nمبلغ: SAR 20.00\nلدى: ZAID MARKET\nفي: {d1} 18:20',
+    'PoS Purchase\nAmount: 145.75 SAR\nCard: **4321\nAt: ALDREES PETROL\nDate: {d2} 21:05',
+    'Purchase of SAR 89.00 at FITNESS TIME on {d3}. Avl Bal SAR 4,100.00',
+    'شراء انترنت\nبطاقة: 4321\nمبلغ: SAR 64.50\nلدى: HUNGERSTATION\nفي: {d4} 13:40',
+    'سحب صراف\nبطاقة: 4321\nمبلغ: ٥٠٠ ريال\nمكان: ATM ALRAJHI\nالمتاح: ٣٬٢٠٠ ريال',
+  ];
+  function sampleText() {
+    const fmt = (d) => String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+    const now = new Date();
+    const back = (n) => fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n));
+    const salary = L.periodFor(now, state.settings.startDay).start;
+    return SAMPLES.map((s) => s.replace('{d27}', fmt(salary)).replace(/\{d(\d)\}/g, (_, n) => back(+n))).join('\n\n');
+  }
+
+  function previewParse() {
+    const texts = P.split($('#smsInput').value);
+    if (!texts.length) { toast('الصق رسالة الأول'); return; }
+    const known = new Set(state.txns.map((t) => hashRaw(t.raw)));
+    const items = texts.map((s) => ({ s, r: P.parse(s, { defaultCurrency: state.settings.currency }) }));
+    const okCount = items.filter((i) => i.r.ok && !known.has(hashRaw(i.r.raw))).length;
+    $('#parsePreview').innerHTML = items.map(({ r }) => {
+      if (!r.ok) return `<div class="preview-item bad">✗ ${esc(r.reason)}<div class="meta">${esc(r.raw.slice(0, 80))}</div></div>`;
+      const dup = known.has(hashRaw(r.raw));
+      const c = cat(guessCategory(r));
+      return `<div class="preview-item ${dup ? 'dup' : ''}"><b>${r.type === 'income' ? '＋' : '−'} ${money(r.amount, r.currency)}</b> · ${esc(r.merchant)}
+        <div class="meta">${KIND_LABEL[r.kind]} · ${r.date.replace('T', ' ')} · ${c ? esc(c.icon + ' ' + c.name) : '❓ جديد — هتعلّمه'}${dup ? ' · موجودة قبل كده' : ''}</div></div>`;
+    }).join('') + (okCount ? `<button class="btn primary block" id="confirmImport" style="margin-top:10px">حفظ ${okCount} عملية</button>` : '');
+    const btn = $('#confirmImport');
+    if (btn) btn.onclick = () => {
+      const res = importMessages(texts);
+      $('#smsInput').value = ''; $('#parsePreview').innerHTML = '';
+      afterImport(res);
+    };
+  }
+
+  function afterImport(res) {
+    render();
+    let msg = `اتضاف ${res.added.length} عملية`;
+    if (res.dups) msg += ` · ${res.dups} مكررة`;
+    if (res.paid.length) msg += ` · اتسجّل دفع: ${res.paid.join('، ')}`;
+    toast(msg);
+    const unknown = res.added.find((t) => !t.categoryId);
+    if (res.added.length === 1 && unknown) { show('home'); setTimeout(() => editTxn(unknown.id), 300); }
+    else show(res.added.some((t) => !t.categoryId) ? 'home' : 'txns');
+  }
+
+  function handleIncomingUrl() {
+    const params = new URLSearchParams(location.search || location.hash.slice(1));
+    const text = params.get('sms') || params.get('text');
+    if (!text) return;
+    history.replaceState(null, '', location.pathname);
+    const res = importMessages(P.split(text));
+    if (!res.added.length) {
+      const sk = res.skipped[0];
+      toast(res.dups ? 'الرسالة دي متسجلة قبل كده' : 'مقدرتش أفهم الرسالة' + (sk ? ': ' + sk.reason : ''));
+      if (!res.dups) { $('#smsInput').value = text; show('add'); }
+      return;
+    }
+    afterImport(res);
+  }
+
+  // ---------- التنقل والأحداث ----------
+  function show(view) {
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
+    $$('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    window.scrollTo(0, 0);
+  }
+  $$('.tabs button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
+  $('#prevPeriod').onclick = () => { period = L.shiftPeriod(period, -1, state.settings.startDay); render(); };
+  $('#nextPeriod').onclick = () => { period = L.shiftPeriod(period, 1, state.settings.startDay); render(); };
+  $('#txnSearch').oninput = renderTxns;
+  $('#txnFilter').onchange = renderTxns;
+  $('#parseBtn').onclick = previewParse;
+  $('#sampleBtn').onclick = () => { $('#smsInput').value = sampleText(); previewParse(); };
+  $('#pasteBtn').onclick = async () => {
+    try { $('#smsInput').value = await navigator.clipboard.readText(); previewParse(); }
+    catch (e) { toast('اضغط مطولاً في المربع واختار لصق'); }
+  };
+  $('#addOblBtn').onclick = () => editObligation(null);
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-txn],[data-learn],[data-newcat],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    if (!el) return;
+    const d = el.dataset;
+    if (d.txn) editTxn(d.txn);
+    else if (d.learn) {
+      const key = el.closest('[data-key]').dataset.key;
+      const n = learn(key, d.learn);
+      save(); render();
+      toast(`اتعلمت 👍 (${n} عملية)`);
+    } else if (d.newcat) {
+      const key = el.closest('[data-key]').dataset.key;
+      newCategory(d.newcat, (c) => learn(key, c.id));
+    } else if (d.editObl) editObligation(d.editObl);
+    else if (d.saveObl) saveForObligation(d.saveObl);
+    else if (d.payObl) payObligation(d.payObl);
+    else if (d.delcat) {
+      const used = state.txns.some((t) => t.categoryId === d.delcat);
+      if (!confirm(used ? 'القسم ده عليه عمليات، هترجع غير مصنّفة. متأكد؟' : 'حذف القسم؟')) return;
+      state.categories = state.categories.filter((c) => c.id !== d.delcat);
+      state.txns.forEach((t) => { if (t.categoryId === d.delcat) t.categoryId = null; });
+      Object.keys(state.rules).forEach((k) => { if (state.rules[k] === d.delcat) delete state.rules[k]; });
+      save(); render();
+    } else if (d.delrule) { delete state.rules[d.delrule]; save(); render(); }
+    else if (d.go) show(d.go);
+    else if (el.classList.contains('bar-row')) {
+      const c = cat(d.cat);
+      $('#txnFilter').value = c ? 'all' : 'uncat';
+      $('#txnSearch').value = c ? c.name : '';
+      renderTxns(); show('txns');
+    }
+  });
+
+  $('#manualForm [name=type]').onchange = renderMerchantList;
+  $('#manualForm [name=date]').value = L.ymd(new Date());
+  $('#manualForm').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const merchant = String(fd.get('merchant')).trim();
+    const t = {
+      id: uid(), date: fd.get('date') + 'T12:00', type: fd.get('type'), kind: 'manual',
+      amount: Math.abs(parseFloat(fd.get('amount'))), currency: state.settings.currency,
+      merchant, merchantKey: P.merchantKey(merchant), raw: '', source: 'manual',
+    };
+    t.categoryId = fd.get('category') || guessCategory(t);
+    if (fd.get('category')) state.rules[t.merchantKey] = t.categoryId;
+    linkToObligation(t);
+    state.txns.push(t);
+    state.txns.sort((a, b) => (a.date < b.date ? 1 : -1));
+    save(); e.target.reset(); $('#manualForm [name=date]').value = L.ymd(new Date());
+    render(); toast('اتضافت ✔');
+  };
+
+  $('#startDay').onchange = (e) => {
+    state.settings.startDay = +e.target.value;
+    period = L.periodFor(new Date(), state.settings.startDay);
+    save(); render();
+  };
+  $('#defCurrency').onchange = (e) => { state.settings.currency = e.target.value; save(); render(); };
+  $('#catForm').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (addCategory(fd.get('name'), fd.get('icon'), fd.get('kind'))) { e.target.reset(); save(); render(); }
+  };
+
+  $('#exportBtn').onclick = () => {
+    const blob = new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'masroufi-backup-' + L.ymd(new Date()) + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $('#importFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const s = JSON.parse(await f.text());
+      if (!s || !Array.isArray(s.txns)) throw new Error('bad');
+      if (!confirm(`استيراد ${s.txns.length} عملية؟ البيانات الحالية هتتستبدل.`)) return;
+      state = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
+      save(); period = L.periodFor(new Date(), state.settings.startDay); render(); toast('اتستوردت النسخة ✔');
+    } catch (err) { toast('الملف ده مش نسخة صحيحة'); }
+    e.target.value = '';
+  };
+  $('#resetBtn').onclick = () => {
+    if (!confirm('هيتمسح كل حاجة نهائياً. متأكد؟')) return;
+    state = blank(); save(); render(); toast('اتمسحت البيانات');
+  };
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  render();
+  handleIncomingUrl();
+})();
