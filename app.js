@@ -278,25 +278,40 @@
           <span>${c ? esc(c.icon + ' ' + c.name) : '—'} <button class="btn ghost small" data-delrule="${esc(k)}">نسيان</button></span></div></div>`;
       }).join('')
       : '<div class="empty">لسه التطبيق متعلمش أي تاجر</div>';
+    const k = (ar, en) => `<b>${ar}</b> <span class="en">${en}</span>`;
     $('#autoHelp').innerHTML = `
-      <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسائل. الحل: أتمتة في تطبيق <b>الاختصارات</b> تحفظ كل رسالة من البنك في ملف على iCloud في الخلفية من غير ما تفتح حاجة. بعد كده تضغط <b>📥 جلب الرسائل</b> في التطبيق وتختار الملف، والرسائل المتسجلة قبل كده بتتجاهل لوحدها.</p>
-      <details open><summary>① إعداد الأتمتة (مرة واحدة)</summary><ol class="steps">
-        <li>افتح <b>الاختصارات</b> ← تبويب <b>الأتمتة</b> ← <b>＋</b> ← <b>رسالة</b>.</li>
-        <li>اختار <b>الرسالة تحتوي على</b> واكتب كلمة موجودة في كل رسائل بنكك، زي <b>SAR</b> أو <b>مبلغ</b>.
-          <div class="tip">ولو انت مسجّل رقم البنك في جهات الاتصال، تقدر تختار <b>المرسل</b> بدلها.</div></li>
-        <li>اختار <b>تشغيل فوراً</b> واقفل <b>الإشعار عند التشغيل</b>.</li>
-        <li>ضيف إجراء <b>نص</b> واكتب فيه بالترتيب ده (كل حاجة في سطر):
-          <code class="url" style="direction:rtl;text-align:right">---<br>وصلت: [التاريخ الحالي]<br>[مدخل الاختصار]</code>
-          <div class="tip">• <b>التاريخ الحالي</b>: اضغط عليه ← <b>تنسيق التاريخ: مخصص</b> ← اكتب <span class="num">yyyy-MM-dd HH:mm</span><br>• <b>مدخل الاختصار</b>: اضغط عليه واختار <b>المحتوى</b></div></li>
-        <li>ضيف إجراء <b>إلحاق بملف نصي</b> (Append to Text File)، واكتب اسم الملف <b class="num">masroufi.txt</b>، وفعّل <b>إنشاء سطر جديد</b>.</li>
+      <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسائل. فهنعمل أتمتة في تطبيق <b>الاختصارات</b> بتحفظ كل رسالة بنك في ملف على iCloud لوحدها، وبعدها التطبيق بيقرا الملف ده.</p>
+      <details open><summary>① اعمل الأتمتة (مرة واحدة · دقيقتين)</summary><ol class="steps">
+        <li>افتح تطبيق ${k('الاختصارات', 'Shortcuts')}، واضغط تحت على ${k('الأتمتة', 'Automation')}.</li>
+        <li>اضغط ${k('＋', '')} فوق، أو ${k('أتمتة جديدة', 'New Automation')}.</li>
+        <li>انزل لتحت واختار ${k('رسالة', 'Message')}.</li>
+        <li>عند ${k('الرسالة تحتوي على', 'Message Contains')} اضغط ${k('اختيار', 'Choose')}، واكتب <b class="num">SAR</b> (أو كلمة موجودة في كل رسائل بنكك)، وبعدها ${k('تم', 'Done')}.
+          <div class="tip">سيب ${k('المرسل', 'Sender')} زي ما هو.</div></li>
+        <li>اختار ${k('تشغيل فوراً', 'Run Immediately')}، واقفل ${k('الإشعار عند التشغيل', 'Notify When Run')}، وبعدها اضغط ${k('التالي', 'Next')}.</li>
+        <li>اختار ${k('أتمتة فارغة جديدة', 'New Blank Automation')}.</li>
+        <li>في خانة البحث عن إجراء اكتب <b>Append</b>، واختار ${k('إلحاق بملف نصي', 'Append to Text File')}.</li>
+        <li>اضغط على كلمة ${k('النص', 'Text')} اللي جوه الإجراء، وامسح أي حاجة مكتوبة فيها، واكتب فيها السطور دي بالظبط:
+          <div class="shortcut-box">
+            <div><span class="num">---</span> <span class="tip">← اكتبها، وبعدها اضغط سطر جديد (return)</span></div>
+            <div>وصلت: <span class="var">التاريخ الحالي</span> <span class="tip">← اكتب "وصلت:" وبعدها اختار ${k('التاريخ الحالي', 'Current Date')} من الشريط اللي فوق الكيبورد، وبعدها سطر جديد</span></div>
+            <div><span class="var">مدخل الاختصار</span> <span class="tip">← اختار ${k('مدخل الاختصار', 'Shortcut Input')} من نفس الشريط</span></div>
+          </div>
+          <div class="tip">لو التاريخ الحالي مش ظاهر في الشريط، اضغط ${k('اختيار متغير', 'Select Variable')}. وما تغيّرش تنسيق التاريخ، التطبيق بيفهم أي تنسيق.</div></li>
+        <li>اضغط على ${k('مسار الملف', 'File Path')} واكتب <b class="num">masroufi.txt</b>.</li>
+        <li>اضغط على السهم <b>›</b> أو ${k('عرض المزيد', 'Show More')} في الإجراء، وفعّل ${k('إنشاء سطر جديد', 'Make New Line')}.</li>
+        <li>اضغط ${k('تم', 'Done')}. كده خلصت ✅</li>
       </ol></details>
-      <details><summary>② الاستخدام اليومي</summary><ol class="steps">
-        <li>افتح التطبيق من أيقونة الشاشة الرئيسية ← <b>📥 جلب الرسائل</b>.</li>
-        <li>اختار <b>iCloud Drive ← Shortcuts ← masroufi.txt</b>. الأيفون بيفتكر المكان ده المرة الجاية.</li>
-        <li>التطبيق هيضيف العمليات الجديدة بس، وهيسألك عن أي مكان لسه ما يعرفوش.</li>
-        <li class="tip">مش لازم تمسح الملف أبداً. ولو كبر قوي، امسح اللي فيه من تطبيق <b>الملفات</b> بعد ما تجيب الرسائل.</li>
+      <details><summary>② اتأكد إنها شغالة</summary><ol class="steps">
+        <li>استنى أول رسالة من البنك (اعمل أي عملية شراء صغيرة).</li>
+        <li>افتح تطبيق ${k('الملفات', 'Files')} ← ${k('iCloud Drive', '')} ← ${k('الاختصارات', 'Shortcuts')}، ولازم تلاقي ملف <b class="num">masroufi.txt</b>.</li>
+        <li class="tip">لو مش لاقيه: افتح الأتمتة واتأكد إن ${k('تشغيل فوراً', 'Run Immediately')} مفعّل، وإن الكلمة اللي كتبتها موجودة فعلاً في رسالة البنك (حروف كبيرة وصغيرة زي ما هي).</li>
       </ol></details>
-      <details><summary>جرّب الأول من غير أتمتة</summary><p class="hint">انسخ رسالة من تطبيق الرسائل (اضغط عليها مطولاً ← نسخ) والصقها في صفحة "إضافة".</p></details>`;
+      <details><summary>③ الاستخدام كل يوم</summary><ol class="steps">
+        <li>افتح التطبيق ← الرئيسية ← <b>📥 جلب الرسائل</b>.</li>
+        <li>اختار ${k('iCloud Drive', '')} ← ${k('الاختصارات', 'Shortcuts')} ← <b class="num">masroufi.txt</b>. الأيفون هيفتكر المكان ده المرة الجاية.</li>
+        <li>هتتضاف الرسائل الجديدة بس، ولو فيه مكان جديد التطبيق هيسألك هو تبع أي قسم.</li>
+      </ol></details>
+      <details><summary>جرّب من غير أتمتة</summary><p class="hint">في تطبيق الرسائل، دوس مطولاً على رسالة البنك ← ${k('نسخ', 'Copy')}، والصقها في صفحة "إضافة".</p></details>`;
     const ls = state.settings.lastSync;
     $('#lastSync').textContent = ls ? 'آخر جلب: ' + dayFmt.format(new Date(ls)) + ' ' + new Date(ls).toTimeString().slice(0, 5) : 'لسه ما جبتش رسائل من ملف الاختصارات';
   }

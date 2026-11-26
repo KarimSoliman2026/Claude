@@ -76,6 +76,16 @@ assert.strictEqual(r1.date, '2026-11-20T19:45');
 assert.strictEqual(r1.merchant, 'ZAID');
 assert.strictEqual(P.parse(parts[1], { now }).date, '2026-11-21T08:05');
 pass += 3;
+// تنسيقات "التاريخ الحالي" الافتراضية في الأيفون
+const iso = (d) => d && P.parse('وصلت: ' + d + '\nPurchase SAR 5 at X', { now }).date;
+assert.strictEqual(iso('Nov 25, 2026 at 2:30 PM'), '2026-11-25T14:30');
+assert.strictEqual(iso('25 Nov 2026 at 14:30'), '2026-11-25T14:30');
+assert.strictEqual(iso('November 25, 2026 at 9:05\u202fAM'), '2026-11-25T09:05');
+assert.strictEqual(iso('٢٥ نوفمبر ٢٠٢٦ في ٢:٣٠ م'), '2026-11-25T14:30');
+assert.strictEqual(iso('25 تشرين الثاني 2026 الساعة 14:30'), '2026-11-25T14:30');
+assert.strictEqual(iso('25/11/2026, 14:30'), '2026-11-25T14:30');
+assert.strictEqual(iso('11/25/26, 2:30 PM'), '2026-11-25T14:30');
+pass += 7;
 assert.strictEqual(P.merchantKey('Zaid  Market #12'), 'ZAID MARKET');
 pass += 2;
 console.log(`✓ ${pass} tests passed`);

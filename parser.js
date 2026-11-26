@@ -176,6 +176,46 @@
     return m ? m[1] : '';
   }
 
+  const MONTHS = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+    'يناير': 1, 'فبراير': 2, 'مارس': 3, 'أبريل': 4, 'ابريل': 4, 'إبريل': 4, 'مايو': 5, 'يونيو': 6, 'يونيه': 6,
+    'يوليو': 7, 'يوليه': 7, 'أغسطس': 8, 'اغسطس': 8, 'سبتمبر': 9, 'أكتوبر': 10, 'اكتوبر': 10, 'نوفمبر': 11, 'ديسمبر': 12,
+    'كانون الثاني': 1, 'شباط': 2, 'آذار': 3, 'نيسان': 4, 'أيار': 5, 'حزيران': 6, 'تموز': 7, 'آب': 8, 'أيلول': 9,
+    'تشرين الأول': 10, 'تشرين الثاني': 11, 'كانون الأول': 12,
+  };
+  function monthNum(w) {
+    w = w.toLowerCase();
+    if (MONTHS[w]) return MONTHS[w];
+    if (/^[a-z]{3}/.test(w)) return MONTHS[w.slice(0, 3)] || 0;
+    return 0;
+  }
+
+  /** يفهم تاريخ "التاريخ الحالي" من اختصارات الأيفون بأي تنسيق شائع (عربي أو إنجليزي). */
+  function parseLooseDate(str) {
+    const s = normDigits(str).replace(/[\u00a0\u202f]/g, ' ').trim();
+    if (!s) return null;
+    let y, mo, d, m;
+    const mNames = Object.keys(MONTHS).concat(['[A-Za-z]{3,9}']).sort((a, b) => b.length - a.length).join('|');
+    if ((m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+    else if ((m = new RegExp('(' + mNames + ')\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})', 'i').exec(s)) && monthNum(m[1])) { mo = monthNum(m[1]); d = +m[2]; y = +m[3]; }
+    else if ((m = new RegExp('(\\d{1,2})\\s+(' + mNames + ')\\.?,?\\s+(\\d{4})', 'i').exec(s)) && monthNum(m[2])) { d = +m[1]; mo = monthNum(m[2]); y = +m[3]; }
+    else if ((m = /(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/.exec(s))) {
+      let a = +m[1], b = +m[2];
+      y = +m[3] < 100 ? +m[3] + 2000 : +m[3];
+      if (b > 12 && a <= 12) { mo = a; d = b; } else { d = a; mo = b; }
+    } else return null;
+    let hh = 12, mi = 0;
+    const t = /(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?/i.exec(s.slice(m.index + m[0].length));
+    if (t) {
+      hh = +t[1]; mi = +t[2];
+      const ap = (t[3] || '').toUpperCase();
+      if ((ap === 'PM' || ap === 'م') && hh < 12) hh += 12;
+      if ((ap === 'AM' || ap === 'ص') && hh === 12) hh = 0;
+    }
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y > 2000)) return null;
+    return new Date(y, mo - 1, d, hh, mi);
+  }
+
   function toLocalISO(dt) {
     return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) + 'T' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
   }
@@ -186,8 +226,10 @@
     const out = { ok: false, raw: String(raw || '').trim() };
     // سطر "وصلت: yyyy-mm-dd hh:mm" بيضيفه اختصار الأيفون = وقت استلام الرسالة
     let received = null;
-    text = text.replace(/^\s*(?:وصلت|received)\s*[:：]?\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2})[:.](\d{2})[^\n]*(?:\n|$)/im,
-      (_, y, mo, d, h, mi) => { received = new Date(+y, mo - 1, +d, +h, +mi); return ''; }).trim();
+    text = text.replace(/^\s*(?:وصلت|وصل|received|date)\s*[:：]?([^\n]*)(?:\n|$)/im, (all, rest) => {
+      received = parseLooseDate(rest);
+      return received ? '' : all;
+    }).trim();
     if (!text) { out.reason = 'رسالة فارغة'; return out; }
     for (const s of SKIP_RULES) if (s.re.test(text)) { out.reason = s.reason; return out; }
 
@@ -227,7 +269,7 @@
     return t.split(re).map((s) => s.trim()).filter(Boolean);
   }
 
-  const api = { parse, split, merchantKey, normDigits };
+  const api = { parse, split, merchantKey, normDigits, parseLooseDate };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SmsParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);
