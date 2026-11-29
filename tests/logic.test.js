@@ -44,4 +44,19 @@ assert.strictEqual(m.nextDue, '2026-02-28');
 L.payObligation(m, {});
 assert.strictEqual(m.nextDue, '2026-03-31');
 
+// شهور حسب نزول الراتب (بدري/متأخر)
+const B = ['2026-08-27', '2026-09-24', '2026-10-29'];
+const pf = (d, o) => { const r = L.periodFromBoundaries(d, B, o); return L.ymd(r.start) + '..' + L.ymd(r.end) + (r.open ? ' open' : ''); };
+assert.strictEqual(pf('2026-09-30'), '2026-09-24..2026-10-29');
+assert.strictEqual(pf('2026-09-25'), '2026-09-24..2026-10-29');
+assert.strictEqual(pf('2026-09-23'), '2026-08-27..2026-09-24');
+assert.strictEqual(pf('2026-08-01'), '2026-07-27..2026-08-27');
+// الراتب لسه ما نزلش (النهارده 30 نوفمبر): الشهر يفضل مفتوح
+assert.strictEqual(pf('2026-11-30', { openEnded: true, today: '2026-11-30' }), '2026-10-29..2026-12-01 open');
+assert.strictEqual(pf('2026-11-30', { today: '2026-11-30' }), '2026-11-29..2026-12-29');
+// دمج: مكافأة بعد الراتب بأسبوع مش بداية شهر، والتاريخ اليدوي بيغلب التلقائي
+assert.deepStrictEqual(L.mergeBoundaries(['2026-09-24', '2026-10-01', '2026-10-29'], ['2026-10-26'], []), ['2026-09-24', '2026-10-26']);
+assert.deepStrictEqual(L.mergeBoundaries(['2026-09-24', '2026-10-29'], [], ['2026-10-29']), ['2026-09-24']);
+assert.deepStrictEqual(L.fixedStarts('2026-09-10', '2026-11-30', 27), ['2026-08-27', '2026-09-27', '2026-10-27', '2026-11-27']);
+
 console.log('✓ logic tests passed');

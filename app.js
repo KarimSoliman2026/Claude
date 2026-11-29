@@ -28,7 +28,7 @@
   let state = load();
   function blank() {
     return { version: 3, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, obligations: [], accounts: [],
-      debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR' } };
+      debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR', periodMode: 'salary', periodStarts: [], periodSkips: [] } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
   function migrate(s) {
@@ -94,10 +94,24 @@
   }
 
   // ---------- الفترة ----------
-  let period = L.periodFor(new Date(), state.settings.startDay);
+  const SALARY_CAT = 'salary';
+  /** بدايات الشهور: أيام نزول الراتب (أو يوم ثابت)، واللي المستخدم عدّله بإيده بيغلب */
+  function boundaries() {
+    const s = state.settings;
+    const today = new Date();
+    const first = state.txns.length ? state.txns[state.txns.length - 1].date.slice(0, 10) : L.ymd(today);
+    let auto = s.periodMode === 'day' ? [] : state.txns.filter((t) => t.categoryId === SALARY_CAT).map((t) => t.date.slice(0, 10));
+    if (!auto.length) auto = L.fixedStarts(L.addMonths(L.parseDate(first), -1), L.addMonths(today, 2), s.startDay || 1);
+    return L.mergeBoundaries(auto, s.periodStarts, s.periodSkips);
+  }
+  const salaryMode = () => state.settings.periodMode !== 'day' && state.txns.some((t) => t.categoryId === SALARY_CAT);
+  const periodAt = (d) => L.periodFromBoundaries(d, boundaries(), { openEnded: salaryMode() });
+  let periodAnchor = new Date();
+  let period = periodAt(periodAnchor);
   function periodLabel(p) {
-    if (state.settings.startDay === 1) return monthFmt.format(p.start);
-    const last = new Date(p.end); last.setDate(last.getDate() - 1);
+    const last = L.addDays(p.end, -1);
+    if (p.open) return dateFmt.format(p.start) + ' – لحد النهارده';
+    if (p.start.getDate() === 1 && L.addDays(p.end, 0).getDate() === 1) return monthFmt.format(p.start);
     return dateFmt.format(p.start) + ' – ' + dateFmt.format(last);
   }
   const inPeriod = (t, p) => { const d = L.parseDate(t.date); return d >= p.start && d < p.end; };
@@ -183,8 +197,10 @@
 
   // ---------- الرسم ----------
   function render() {
-    $('#periodLabel').textContent = periodLabel(period);
-    renderHome(); renderTxns(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
+    period = periodAt(periodAnchor);
+    $('#periodLabel').textContent = periodLabel(period) + ' ▾';
+    $('#nextPeriod').disabled = period.end > L.startOfDay(new Date());
+    renderHome(); renderTxns(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
   }
 
   function totals(p) {
@@ -380,9 +396,8 @@
   }
 
   function renderSettings() {
-    const sd = $('#startDay');
-    if (!sd.options.length) for (let i = 1; i <= 28; i++) sd.add(new Option(i, i));
-    sd.value = state.settings.startDay;
+    $('#periodModeLabel').textContent = state.settings.periodMode === 'day'
+      ? `يبدأ يوم ${state.settings.startDay} كل شهر` : 'يبدأ مع نزول الراتب (تلقائي)';
     $('#defCurrency').value = state.settings.currency;
     $('#catList').innerHTML = state.categories.map((c) =>
       `<span class="chip">${esc(c.icon)} ${esc(c.name)} <small class="hint" style="margin:0">${c.kind === 'expense' ? '' : KIND_NAME[c.kind]}</small>
@@ -667,6 +682,188 @@
     });
   }
 
+  /** تظبيط الشهر المالي: الطريقة العامة + تعديل بداية/نهاية الشهر ده بالذات */
+  function editPeriod() {
+    const s = state.settings;
+    const p = period;
+    const last = L.ymd(L.addDays(p.end, -1));
+    const near = (a, b) => Math.abs(L.parseDate(a) - L.parseDate(b)) < 4 * 864e5;
+    const isManual = (s.periodStarts || []).some((m) => near(m, L.ymd(p.start)) || near(m, L.ymd(p.end)));
+    let days = '';
+    for (let i = 1; i <= 28; i++) days += `<option value="${i}" ${i === s.startDay ? 'selected' : ''}>${i}</option>`;
+    openSheet(`<h2>الشهر المالي</h2>
+      <label>الشهر بيبدأ إمتى؟<select name="mode">
+        <option value="salary" ${s.periodMode !== 'day' ? 'selected' : ''}>مع نزول الراتب (تلقائي)</option>
+        <option value="day" ${s.periodMode === 'day' ? 'selected' : ''}>يوم ثابت كل شهر</option></select></label>
+      <label id="dayRow" ${s.periodMode === 'day' ? '' : 'hidden'}>اليوم<select name="day">${days}</select></label>
+      <p class="hint" style="margin:0">مع نزول الراتب: كل شهر بيبدأ يوم ما الراتب ينزل فعلاً، سواء نزل بدري أو متأخر. ولو لسه ما نزلش، الشهر اللي فات بيفضل مفتوح لحد ما ينزل.</p>
+      <h2 style="margin-top:6px">الشهر ده بالظبط</h2>
+      <div class="grid">
+        <label>من<input type="date" name="start" value="${L.ymd(p.start)}" required></label>
+        <label>لحد<input type="date" name="end" value="${p.open ? '' : last}"></label>
+      </div>
+      <p class="hint" style="margin:0">غيّر التاريخين لو الشهر ده مختلف. التعديل ده للشهر ده بس، وباقي الشهور مش هتتأثر.${p.open ? ' سيب "لحد" فاضي لو الراتب لسه ما نزلش.' : ''}</p>
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel" formnovalidate>إلغاء</button>
+        ${isManual ? '<button class="btn ghost" value="reset" formnovalidate style="margin-inline-start:auto">رجّع الشهر ده تلقائي</button>' : ''}</div>`,
+    (fd, action) => {
+      s.periodStarts = s.periodStarts || [];
+      if (action === 'reset') {
+        s.periodStarts = s.periodStarts.filter((m) => !near(m, L.ymd(p.start)) && !near(m, L.ymd(p.end)));
+      } else {
+        s.periodMode = fd.get('mode') === 'day' ? 'day' : 'salary';
+        s.startDay = +fd.get('day') || s.startDay || 1;
+        const start = fd.get('start');
+        const end = fd.get('end');
+        if (end && end < start) { toast('تاريخ النهاية لازم يبقى بعد البداية'); return false; }
+        if (start && start !== L.ymd(p.start)) {
+          s.periodStarts = s.periodStarts.filter((m) => m !== L.ymd(p.start));
+          s.periodStarts.push(start);
+        }
+        if (end && end !== last) {
+          const next = L.ymd(L.addDays(L.parseDate(end), 1));
+          s.periodStarts = s.periodStarts.filter((m) => m !== L.ymd(p.end));
+          s.periodStarts.push(next);
+        }
+        periodAnchor = L.parseDate(start || L.ymd(p.start));
+      }
+      save(); render(); toast('اتظبط الشهر ✔');
+    });
+    const mode = $('#sheetBody [name=mode]');
+    mode.onchange = () => { $('#dayRow').hidden = mode.value !== 'day'; };
+  }
+
+  // ---------- التحليل ----------
+  const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+  const sum = (list) => list.reduce((a, t) => a + t.amount, 0);
+  const pctText = (now, before) => {
+    if (!before) return now ? '<span class="delta">جديد</span>' : '';
+    const d = Math.round(((now - before) / before) * 100);
+    if (Math.abs(d) < 5) return '<span class="delta">زي الشهر اللي فات</span>';
+    return `<span class="delta">${d > 0 ? '▲ أكتر' : '▼ أقل'} بـ <span class="num">${Math.abs(d)}%</span></span>`;
+  };
+
+  function dailyChart(exps, start, nDays, avg) {
+    const W = 340, H = 150, top = 14, bottom = 22, left = 4, right = 4;
+    const byDay = Array.from({ length: nDays }, () => ({ sum: 0, n: 0 }));
+    exps.forEach((t) => {
+      const i = Math.floor((L.startOfDay(L.parseDate(t.date)) - start) / 864e5);
+      if (i >= 0 && i < nDays) { byDay[i].sum += t.amount; byDay[i].n++; }
+    });
+    const max = Math.max(...byDay.map((d) => d.sum), avg, 1);
+    const plotH = H - top - bottom;
+    const step = (W - left - right) / nDays;
+    const bw = Math.max(2, Math.min(18, step - 2));
+    const y = (v) => top + plotH - (v / max) * plotH;
+    let bars = '', hits = '', labels = '';
+    byDay.forEach((d, i) => {
+      const x = left + i * step + (step - bw) / 2;
+      const date = L.addDays(start, i);
+      if (d.sum > 0) {
+        const h = Math.max(2, (d.sum / max) * plotH), yy = top + plotH - h, r = Math.min(4, bw / 2, h);
+        bars += `<path d="M${x},${top + plotH} V${yy + r} Q${x},${yy} ${x + r},${yy} H${x + bw - r} Q${x + bw},${yy} ${x + bw},${yy + r} V${top + plotH} Z"/>`;
+      }
+      hits += `<rect class="hit" x="${left + i * step}" y="${top}" width="${step}" height="${plotH}" data-day="${i}"
+        data-tip="${esc(dayFmt.format(date))}: ${esc(nf.format(Math.round(d.sum)))} ${esc(CUR_LABEL[state.settings.currency] || '')}${d.n ? ' · ' + (d.n === 1 ? 'عملية واحدة' : d.n + ' عمليات') : ''}"/>`;
+      if (i === 0 || (i + 1) % 5 === 0) labels += `<text x="${left + i * step + step / 2}" y="${H - 6}">${date.getDate()}</text>`;
+    });
+    const ay = y(avg);
+    return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="المصروف اليومي">
+      <line class="base" x1="${left}" x2="${W - right}" y1="${top + plotH}" y2="${top + plotH}"/>
+      <g class="bars">${bars}</g>
+      <line class="avg" x1="${left}" x2="${W - right}" y1="${ay}" y2="${ay}"/>
+      <g class="xlabels">${labels}</g>${hits}</svg>
+      <div class="chart-legend"><span class="dash"></span> متوسطك في اليوم: ${money(avg)}</div>
+      <div class="chart-tip" id="chartTip">اضغط على أي يوم عشان تشوف مصروفه</div>`;
+  }
+
+  function renderAnalysis() {
+    const el = $('#analysis');
+    const cur = totals(period);
+    const prevP = periodAt(L.addDays(period.start, -1));
+    const prev = totals(prevP);
+    const today = L.startOfDay(new Date());
+    const nDays = Math.round((period.end - period.start) / 864e5);
+    const isCurrent = today >= period.start && today < period.end;
+    const elapsed = isCurrent ? Math.round((today - period.start) / 864e5) + 1 : nDays;
+    const exps = cur.counted.filter((t) => t.type === 'expense');
+    if (!exps.length) { el.innerHTML = '<div class="card empty">مفيش مصاريف في الفترة دي</div>'; return; }
+
+    // المقارنة: لو الشهر لسه شغال، بنقارن بنفس عدد الأيام من الشهر اللي فات
+    const cut = isCurrent ? L.addDays(prevP.start, elapsed) : prevP.end;
+    const prevExps = prev.counted.filter((t) => t.type === 'expense' && L.parseDate(t.date) < cut);
+    const prevSum = sum(prevExps);
+    const avg = cur.exp / elapsed;
+    const projection = isCurrent && !period.open ? avg * nDays : null;
+    const saveRate = cur.inc > 0 ? Math.round(((cur.inc - cur.exp) / cur.inc) * 100) : null;
+
+    let cmp = '';
+    if (prevSum > 0) {
+      const diff = cur.exp - prevSum;
+      const pct = Math.round(Math.abs(diff / prevSum) * 100);
+      cmp = `<p class="cmp">${diff > 0 ? '▲ صرفت <b>أكتر</b>' : '▼ صرفت <b>أقل</b>'} من الشهر اللي فات${isCurrent ? ' (في نفس عدد الأيام)' : ''}
+        بـ ${money(Math.abs(diff))} (${pct}%).</p>`;
+    }
+
+    // الأقسام
+    const byCat = new Map();
+    exps.forEach((t) => { const k = t.categoryId || '__none'; (byCat.get(k) || byCat.set(k, []).get(k)).push(t); });
+    const prevByCat = new Map();
+    prevExps.forEach((t) => { const k = t.categoryId || '__none'; prevByCat.set(k, (prevByCat.get(k) || 0) + t.amount); });
+    const cats = [...byCat.entries()].map(([k, list]) => ({ k, list, s: sum(list) })).sort((a, b) => b.s - a.s);
+    const catRows = cats.map(({ k, list, s }) => {
+      const c = cat(k);
+      const pct = Math.round((s / cur.exp) * 100);
+      const merch = new Map();
+      list.forEach((t) => { const m = merch.get(t.merchantKey) || { name: t.merchant, s: 0, n: 0 }; m.s += t.amount; m.n++; merch.set(t.merchantKey, m); });
+      const top = [...merch.values()].sort((a, b) => b.s - a.s).slice(0, 5);
+      return `<details class="cat-row"><summary>
+          <span class="label">${c ? esc(c.icon) : '❓'} ${c ? esc(c.name) : 'غير مصنّف'}</span>
+          <span class="val">${money(s)}</span>
+          <span class="bar"><i style="width:${pct}%"></i></span>
+          <span class="sub"><span class="num">${pct}%</span> · ${list.length === 1 ? 'عملية واحدة' : list.length + ' عمليات'} · ${pctText(s, prevByCat.get(k) || 0)}</span></summary>
+        <div class="merchants">${top.map((m) => `<div><span>${esc(m.name)} <small>${m.n > 1 ? '×' + m.n : ''}</small></span><b>${money(m.s)}</b></div>`).join('')}</div>
+      </details>`;
+    }).join('');
+
+    // أكتر الأماكن والعمليات الكبيرة
+    const merchants = new Map();
+    exps.forEach((t) => { const m = merchants.get(t.merchantKey) || { name: t.merchant, s: 0, n: 0, c: t.categoryId }; m.s += t.amount; m.n++; merchants.set(t.merchantKey, m); });
+    const topM = [...merchants.values()].sort((a, b) => b.s - a.s).slice(0, 8);
+    const big = exps.slice().sort((a, b) => b.amount - a.amount).slice(0, 5);
+
+    // أيام الأسبوع
+    const wd = Array(7).fill(0);
+    exps.forEach((t) => { wd[L.parseDate(t.date).getDay()] += t.amount; });
+    const wdMax = Math.max(...wd, 1);
+    const wdOrder = [6, 0, 1, 2, 3, 4, 5];
+
+    // ملاحظات
+    const notes = [];
+    const topCat = cats[0];
+    if (topCat) notes.push(`أكبر حاجة بتصرف عليها <b>${esc(cat(topCat.k) ? cat(topCat.k).name : 'غير مصنّف')}</b>، ${Math.round((topCat.s / cur.exp) * 100)}% من مصروفك.`);
+    const rises = cats.map((c) => ({ c, d: c.s - (prevByCat.get(c.k) || 0), before: prevByCat.get(c.k) || 0 }))
+      .filter((x) => x.before > 0 && x.d > 0 && x.d / x.before > 0.2).sort((a, b) => b.d - a.d);
+    if (rises[0]) notes.push(`<b>${esc(cat(rises[0].c.k) ? cat(rises[0].c.k).name : 'غير مصنّف')}</b> زاد ${money(rises[0].d)} عن الشهر اللي فات.`);
+    if (topM[0] && topM[0].n > 1) notes.push(`أكتر مكان بتروحه <b><bdi>${esc(topM[0].name)}</bdi></b>، ${topM[0].n} مرات بـ ${money(topM[0].s)}.`);
+    const uncat = byCat.get('__none');
+    if (uncat) notes.push(`فيه ${money(sum(uncat))} مش متصنّفة. صنّفها عشان التحليل يبقى أدق.`);
+    if (projection) notes.push(`لو كمّلت بنفس المعدل، هتصرف حوالي <b>${money(projection)}</b> لحد آخر الشهر.`);
+
+    el.innerHTML = `
+      <div class="summary">
+        <div class="stat expense"><span>صرفت</span><b>${money(cur.exp)}</b></div>
+        <div class="stat"><span>في اليوم</span><b>${money(avg)}</b></div>
+        <div class="stat"><span>${saveRate == null ? 'الأيام' : 'وفّرت من الدخل'}</span><b>${saveRate == null ? elapsed + ' / ' + nDays : saveRate + '%'}</b></div>
+      </div>
+      <div class="card">${cmp}<ul class="notes">${notes.map((n) => `<li>${n}</li>`).join('')}</ul></div>
+      <div class="card"><h2>المصروف يوم بيوم</h2>${dailyChart(exps, period.start, period.open ? elapsed : nDays, avg)}</div>
+      <div class="card"><h2>رايحة فين؟</h2><p class="hint">اضغط على أي قسم عشان تشوف أكتر الأماكن اللي صرفت فيها جواه. النسبة جنب كل قسم مقارنة بالشهر اللي فات.</p>${catRows}</div>
+      <div class="card"><h2>أكتر الأماكن</h2>${topM.map((m, i) => `<div class="rank"><span><small>${i + 1}</small> ${cat(m.c) ? esc(cat(m.c).icon) : '❓'} ${esc(m.name)}${m.n > 1 ? ` <small>×${m.n}</small>` : ''}</span><b>${money(m.s)}</b></div>`).join('')}</div>
+      <div class="card"><h2>أكبر عمليات</h2>${big.map((t) => `<div class="rank" data-txn="${esc(t.id)}"><span>${cat(t.categoryId) ? esc(cat(t.categoryId).icon) : '❓'} ${esc(t.merchant)} <small>${dateFmt.format(L.parseDate(t.date))}</small></span><b>${money(t.amount)}</b></div>`).join('')}</div>
+      <div class="card"><h2>بتصرف أكتر في أنهي يوم؟</h2>${wdOrder.map((i) => `<div class="bar-row static"><div class="label">${WEEKDAYS[i]}</div><div class="val">${money(wd[i])}</div>
+        <div class="bar"><i style="width:${Math.round((wd[i] / wdMax) * 100)}%"></i></div></div>`).join('')}</div>`;
+  }
+
   function editObligation(id) {
     const o = id ? state.obligations.find((x) => x.id === id) : null;
     const due = o ? o.nextDue : L.ymd(L.addMonths(new Date(), 1));
@@ -752,7 +949,7 @@
     const fmt = (d) => String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
     const now = new Date();
     const back = (n) => fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n));
-    const salary = L.periodFor(now, state.settings.startDay).start;
+    const salary = periodAt(now).start;
     return SAMPLES.map((s) => s.replace('{d27}', fmt(salary)).replace(/\{d(\d)\}/g, (_, n) => back(+n))).join('\n\n');
   }
 
@@ -810,8 +1007,10 @@
     window.scrollTo(0, 0);
   }
   $$('.tabs button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
-  $('#prevPeriod').onclick = () => { period = L.shiftPeriod(period, -1, state.settings.startDay); render(); };
-  $('#nextPeriod').onclick = () => { period = L.shiftPeriod(period, 1, state.settings.startDay); render(); };
+  $('#prevPeriod').onclick = () => { periodAnchor = L.addDays(period.start, -1); render(); };
+  $('#nextPeriod').onclick = () => { periodAnchor = period.end; render(); };
+  $('#periodLabel').onclick = () => editPeriod();
+  $('#periodSettingsBtn').onclick = () => editPeriod();
   $('#txnSearch').oninput = renderTxns;
   $('#txnFilter').onchange = renderTxns;
   $('#parseBtn').onclick = previewParse;
@@ -841,6 +1040,13 @@
   $('#installCard').hidden = standalone;
 
   document.addEventListener('click', (e) => {
+    const hit = e.target.closest && e.target.closest('rect.hit');
+    if (hit) {
+      $$('rect.hit.on').forEach((r) => r.classList.remove('on'));
+      hit.classList.add('on');
+      $('#chartTip').textContent = hit.dataset.tip;
+      return;
+    }
     const el = e.target.closest('[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
@@ -903,11 +1109,6 @@
     render(); toast('اتضافت ✔');
   };
 
-  $('#startDay').onchange = (e) => {
-    state.settings.startDay = +e.target.value;
-    period = L.periodFor(new Date(), state.settings.startDay);
-    save(); render();
-  };
   $('#defCurrency').onchange = (e) => { state.settings.currency = e.target.value; save(); render(); };
   $('#catForm').onsubmit = (e) => {
     e.preventDefault();
@@ -931,7 +1132,7 @@
       if (!s || !Array.isArray(s.txns)) throw new Error('bad');
       if (!confirm(`استيراد ${s.txns.length} عملية؟ البيانات الحالية هتتستبدل.`)) return;
       state = migrate(s);
-      save(); period = L.periodFor(new Date(), state.settings.startDay); render(); toast('اتستوردت النسخة ✔');
+      save(); periodAnchor = new Date(); render(); toast('اتستوردت النسخة ✔');
     } catch (err) { toast('الملف ده مش نسخة صحيحة'); }
     e.target.value = '';
   };

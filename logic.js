@@ -35,6 +35,63 @@
     return { start, end: addMonths(start, 1, startDay || 1) };
   }
 
+  const dayMs = 864e5;
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+
+  /**
+   * الشهر المالي من قائمة تواريخ بداية (boundaries).
+   * كل شهر من بداية لحد البداية اللي بعدها. قبل أول بداية وبعد آخر بداية بنكمّل شهر بشهر.
+   * openEnded: آخر شهر يفضل مفتوح لحد ما الراتب الجاي ينزل (لحد 45 يوم)، عشان لو الراتب اتأخر.
+   */
+  function periodFromBoundaries(d, boundaries, opts) {
+    opts = opts || {};
+    d = startOfDay(parseDate(d));
+    const B = [...new Set(boundaries.map((b) => ymd(startOfDay(parseDate(b)))))].sort().map(parseDate);
+    if (d < B[0]) {
+      let end = B[0], start = addMonths(end, -1);
+      while (d < start) { end = start; start = addMonths(end, -1); }
+      return { start, end };
+    }
+    let i = 0;
+    while (i + 1 < B.length && B[i + 1] <= d) i++;
+    let start = B[i];
+    if (i + 1 < B.length) return { start, end: B[i + 1] };
+    let end = addMonths(start, 1);
+    const today = startOfDay(opts.today ? parseDate(opts.today) : new Date());
+    if (opts.openEnded && end <= today && today < addDays(start, 45) && d <= today) {
+      return { start, end: addDays(today, 1), open: true };
+    }
+    while (d >= end) { start = end; end = addMonths(start, 1); }
+    return { start, end };
+  }
+
+  /**
+   * تواريخ بداية الشهور: auto (أيام الراتب أو يوم ثابت) + manual (اللي المستخدم حددها بنفسه).
+   * أي تاريخ يدوي بيلغي أي بداية تلقائية قريبة منه (20 يوم). والتواريخ التلقائية القريبة من بعض
+   * (زي راتب + مكافأة بعده بأسبوع) بنعتبرها بداية واحدة.
+   */
+  function mergeBoundaries(auto, manual, skip) {
+    const near = (a, b) => Math.abs(parseDate(a) - parseDate(b)) < 20 * dayMs;
+    const sk = new Set(skip || []);
+    const man = [...new Set(manual || [])].sort();
+    const out = [];
+    [...new Set(auto || [])].sort().forEach((a) => {
+      if (sk.has(a) || man.some((m) => near(m, a))) return;
+      if (out.length && near(out[out.length - 1], a)) return;
+      out.push(a);
+    });
+    return [...out, ...man].sort();
+  }
+
+  /** بدايات يوم ثابت كل شهر من تاريخ لتاريخ */
+  function fixedStarts(from, to, startDay) {
+    let p = periodFor(from, startDay);
+    const out = [];
+    const end = parseDate(to);
+    while (p.start <= end) { out.push(ymd(p.start)); p = { start: p.end, end: addMonths(p.end, 1, startDay) }; }
+    return out;
+  }
+
   /**
    * حالة القسط في الدورة الحالية.
    * obl: {amount, everyMonths, nextDue:'YYYY-MM-DD', contributions:[{amount, cycleDue}]}
@@ -90,7 +147,7 @@
     return obl;
   }
 
-  const api = { ymd, parseDate, addMonths, periodFor, shiftPeriod, obligationStatus, payObligation, startOfDay };
+  const api = { ymd, parseDate, addMonths, addDays, periodFor, shiftPeriod, periodFromBoundaries, mergeBoundaries, fixedStarts, obligationStatus, payObligation, startOfDay };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

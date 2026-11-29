@@ -19,7 +19,7 @@
     <h1>مصروفي</h1>
     <div class="period">
       <button class="icon-btn" id="prevPeriod" aria-label="الفترة السابقة">›</button>
-      <span id="periodLabel"></span>
+      <button id="periodLabel" class="period-btn" aria-label="تظبيط الشهر المالي"></button>
       <button class="icon-btn" id="nextPeriod" aria-label="الفترة التالية">‹</button>
     </div>
   </header>
@@ -100,6 +100,11 @@
       </div>
     </section>
 
+    <!-- التحليل -->
+    <section id="view-analysis" class="view">
+      <div id="analysis"></div>
+    </section>
+
     <!-- الأقساط والالتزامات -->
     <section id="view-obl" class="view">
       <div class="card">
@@ -122,8 +127,8 @@
       <div class="card">
         <h2>الإعدادات العامة</h2>
         <div class="grid">
-          <label>الشهر المالي يبدأ يوم
-            <select id="startDay"></select>
+          <label>الشهر المالي
+            <button type="button" class="btn" id="periodSettingsBtn"><span id="periodModeLabel"></span></button>
           </label>
           <label>العملة الافتراضية
             <select id="defCurrency">
@@ -132,7 +137,7 @@
             </select>
           </label>
         </div>
-        <p class="hint">لو راتبك بينزل يوم 27 مثلاً، خلّي الشهر يبدأ يوم 27 عشان الحسابات تمشي مع الراتب.</p>
+        <p class="hint">الشهر بيبدأ تلقائي يوم ما الراتب ينزل، حتى لو نزل بدري أو متأخر. ولو عايز تعدّل شهر معيّن، اضغط على التاريخ اللي فوق.</p>
       </div>
       <div class="card">
         <h2>حساباتي وبطاقاتي</h2>
@@ -175,6 +180,7 @@
     <button data-view="home" class="active"><span>🏠</span>الرئيسية</button>
     <button data-view="txns"><span>📋</span>العمليات</button>
     <button data-view="add" class="add"><span>＋</span>إضافة</button>
+    <button data-view="analysis"><span>📊</span>تحليل</button>
     <button data-view="obl"><span>🏦</span>الالتزامات</button>
     <button data-view="settings"><span>⚙️</span>الإعدادات</button>
   </nav>
