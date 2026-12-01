@@ -36,8 +36,8 @@
         <label class="btn primary">📥 جلب الرسائل<input type="file" id="smsFile" accept=".txt,text/plain" hidden></label>
       </div>
       <div class="summary">
-        <div class="stat income"><span>الدخل</span><b id="sumIncome">0</b></div>
-        <div class="stat expense"><span>المصروف</span><b id="sumExpense">0</b></div>
+        <button class="stat income tappable" data-detail="income"><span>الدخل ‹</span><b id="sumIncome">0</b></button>
+        <button class="stat expense tappable" data-detail="expense"><span>المصروف ‹</span><b id="sumExpense">0</b></button>
         <div class="stat net"><span>المتبقي</span><b id="sumNet">0</b></div>
       </div>
       <div id="periodHint"></div>
@@ -107,6 +107,19 @@
           <button class="btn primary" type="submit">إضافة</button>
         </form>
       </div>
+    </section>
+
+    <!-- تفاصيل الدخل / المصروف -->
+    <section id="view-detail" class="view">
+      <div class="detail-head"><button class="btn small" id="detailBack">→ رجوع</button><h2 id="detailTitle"></h2></div>
+      <div class="card">
+        <div class="reserve"><div class="line big" style="border:0;padding:0"><span id="detailSub"></span><b id="detailTotal"></b></div></div>
+        <div class="seg">
+          <button data-sort="date">حسب التاريخ</button><button data-sort="amount">الأكبر الأول</button><button data-sort="cat">حسب القسم</button>
+        </div>
+        <div id="detailFlags"></div>
+      </div>
+      <div id="detailList"></div>
     </section>
 
     <!-- التحليل -->

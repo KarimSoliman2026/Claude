@@ -217,7 +217,7 @@
     period = periodAt(periodAnchor);
     $('#periodLabel').textContent = periodLabel(period) + ' ▾';
     $('#nextPeriod').disabled = period.end > L.startOfDay(new Date());
-    renderHome(); renderTxns(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
+    renderHome(); renderTxns(); renderDetail(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
   }
 
   function totals(p) {
@@ -391,15 +391,84 @@
     for (const t of list) {
       const day = t.date.slice(0, 10);
       if (day !== lastDay) { html += `<div class="day">${dayFmt.format(L.parseDate(day))}</div>`; lastDay = day; }
-      const c = cat(t.categoryId);
-      const a = acc(t.accountId);
-      const neutral = isNeutral(t);
-      html += `<button class="txn" data-txn="${esc(t.id)}">
-        <span class="ic">${c ? esc(c.icon) : '❓'}</span>
-        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''}${a ? ' · ' + esc(a.icon + ' ' + a.name) : ''} · ${t.date.slice(11, 16)}</small></span>
-        <span class="amt ${neutral ? 'neutral' : t.type === 'income' ? 'in' : 'out'}">${neutral ? '⇄ ' : t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
+      html += txnRow(t);
     }
     $('#txnList').innerHTML = html;
+  }
+
+  function txnRow(t, opts) {
+    opts = opts || {};
+    const c = cat(t.categoryId);
+    const a = acc(t.accountId);
+    const neutral = isNeutral(t);
+    const when = opts.withDate ? dateFmt.format(L.parseDate(t.date)) : t.date.slice(11, 16);
+    return `<button class="txn ${opts.flag ? 'flagged' : ''}" data-txn="${esc(t.id)}">
+        <span class="ic">${c ? esc(c.icon) : '❓'}</span>
+        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''}${a ? ' · ' + esc(a.icon + ' ' + a.name) : ''} · ${when}</small>
+          ${opts.flag ? `<small class="flag">⚠️ ${opts.flag}</small>` : ''}</span>
+        <span class="amt ${neutral ? 'neutral' : t.type === 'income' ? 'in' : 'out'}">${neutral ? '⇄ ' : t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
+  }
+
+  // ---------- صفحة تفاصيل الدخل / المصروف ----------
+  const detail = { type: 'expense', sort: 'date', onlyFlags: false };
+  /** حاجات ممكن تكون غلط: تكرار، تحويل محسوب مصروف/دخل، من غير قسم */
+  function flagFor(t, list) {
+    const d = L.parseDate(t.date);
+    const dup = list.some((x) => x !== t && x.type === t.type && x.amount === t.amount && x.merchantKey === t.merchantKey &&
+      Math.abs(L.parseDate(x.date) - d) <= 864e5);
+    if (dup) return 'ممكن تكون مكررة: فيه عملية بنفس المبلغ ونفس المكان في نفس اليوم';
+    if (!t.categoryId) return 'من غير قسم';
+    if (t.kind === 'transfer' && t.type === 'expense') return 'تحويل محسوب مصروف. لو لحسابك أو لسداد سلفة، غيّر قسمه';
+    if ((t.kind === 'deposit' || t.categoryId === 'transfer_in') && t.type === 'income') return 'إيداع محسوب دخل. لو من حسابك أو سلفة، غيّر قسمه';
+    return '';
+  }
+
+  const countAr = (n) => (n === 1 ? 'عملية واحدة' : n === 2 ? 'عمليتين' : n <= 10 ? n + ' عمليات' : n + ' عملية');
+  function renderDetail() {
+    const isExp = detail.type === 'expense';
+    const all = state.txns.filter((t) => inPeriod(t, period));
+    const list = all.filter((t) => t.type === detail.type && !isNeutral(t));
+    const excluded = all.filter((t) => t.type === detail.type && isNeutral(t));
+    const flags = new Map(list.map((t) => [t.id, flagFor(t, list)]));
+    const nFlags = [...flags.values()].filter(Boolean).length;
+    $('#detailTitle').textContent = isExp ? 'تفاصيل المصروف' : 'تفاصيل الدخل';
+    $('#detailTotal').innerHTML = money(sum(list));
+    $('#detailSub').textContent = `${countAr(list.length)} · ${periodLabel(period)}`;
+    $$('#view-detail [data-sort]').forEach((b) => b.classList.toggle('on', b.dataset.sort === detail.sort));
+    $('#detailFlags').innerHTML = nFlags
+      ? `<label class="check flag-toggle"><input type="checkbox" id="onlyFlags" ${detail.onlyFlags ? 'checked' : ''}> ⚠️ فيه ${countAr(nFlags)} ${nFlags === 1 ? 'محتاجة' : 'محتاجين'} مراجعة. اعرضهم بس</label>`
+      : '<p class="hint" style="margin:0">✅ مفيش حاجة باينة إنها غلط. ولو لقيت عملية مش مظبوطة، اضغط عليها وعدّلها أو احذفها.</p>';
+    let shown = detail.onlyFlags && nFlags ? list.filter((t) => flags.get(t.id)) : list;
+    let html = '';
+    if (!shown.length) html = '<div class="empty">مفيش عمليات</div>';
+    else if (detail.sort === 'amount') {
+      html = shown.slice().sort((a, b) => b.amount - a.amount).map((t) => txnRow(t, { withDate: true, flag: flags.get(t.id) })).join('');
+    } else if (detail.sort === 'cat') {
+      const groups = new Map();
+      shown.forEach((t) => { const k = t.categoryId || '__none'; (groups.get(k) || groups.set(k, []).get(k)).push(t); });
+      html = [...groups.entries()].map(([k, g]) => ({ k, g, s: sum(g) })).sort((a, b) => b.s - a.s).map(({ k, g, s }) => {
+        const c = cat(k);
+        return `<div class="day group-head"><span>${c ? esc(c.icon + ' ' + c.name) : '❓ غير مصنّف'}</span><b>${money(s)}</b></div>` +
+          g.map((t) => txnRow(t, { withDate: true, flag: flags.get(t.id) })).join('');
+      }).join('');
+    } else {
+      let lastDay = '';
+      shown.forEach((t) => {
+        const day = t.date.slice(0, 10);
+        if (day !== lastDay) { html += `<div class="day">${dayFmt.format(L.parseDate(day))}</div>`; lastDay = day; }
+        html += txnRow(t, { flag: flags.get(t.id) });
+      });
+    }
+    if (excluded.length) {
+      html += `<details class="card excluded"><summary>مش محسوب هنا: ${money(sum(excluded))} (${countAr(excluded.length)})</summary>
+        <p class="hint">دي تحويلات بين حساباتك أو سلف، فمش بتتحسب ${isExp ? 'مصروف' : 'دخل'}. لو فيه واحدة منهم المفروض تتحسب، اضغط عليها وغيّر قسمها.</p>
+        ${excluded.map((t) => txnRow(t, { withDate: true })).join('')}</details>`;
+    }
+    $('#detailList').innerHTML = html;
+  }
+  function openDetail(type) {
+    detail.type = type; detail.onlyFlags = false;
+    renderDetail(); show('detail');
   }
 
   function renderObl() {
@@ -1116,6 +1185,13 @@
       $('#chartTip').textContent = hit.dataset.tip;
       return;
     }
+    const det = e.target.closest('[data-detail],[data-sort],#detailBack');
+    if (det) {
+      if (det.id === 'detailBack') show('home');
+      else if (det.dataset.detail) openDetail(det.dataset.detail);
+      else { detail.sort = det.dataset.sort; renderDetail(); }
+      return;
+    }
     const el = e.target.closest('[data-mark-salary],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
@@ -1167,6 +1243,9 @@
     }
   });
 
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'onlyFlags') { detail.onlyFlags = e.target.checked; renderDetail(); }
+  });
   $('#manualForm [name=type]').onchange = renderMerchantList;
   $('#manualForm [name=date]').value = L.ymd(new Date());
   $('#manualForm').onsubmit = (e) => {
