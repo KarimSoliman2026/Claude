@@ -135,13 +135,30 @@
   }
   const catFits = (c, t) => c && (c.kind === t.type || c.kind === 'transfer');
 
+  // أسماء عامة من غير جهة واضحة: ما ينفعش نتعلم منها "كل إيداع = راتب"
+  const GENERIC_KEYS = new Set(['ايداع', 'تحويل', 'غير معروف', 'استرداد']);
+  /** الراتب اللي جاي من غير اسم جهة: بنعرفه من مبلغه (فرق لحد 25%) */
+  const looksLikeSalary = (t) => {
+    const sa = +state.settings.salaryAmount;
+    return t.type === 'income' && sa > 0 && GENERIC_KEYS.has(t.merchantKey) && Math.abs(t.amount - sa) / sa <= 0.25;
+  };
+
   function guessCategory(t) {
+    if (looksLikeSalary(t)) return 'salary';
     if (state.rules[t.merchantKey]) return state.rules[t.merchantKey];
     const a = acc(t.accountId);
     if (a && a.defaultCategoryId && catFits(cat(a.defaultCategoryId), t)) return a.defaultCategoryId;
     return KIND_DEFAULT_CAT[t.kind] || null;
   }
-  function learn(merchantKey, categoryId) {
+  function learn(merchantKey, categoryId, amount) {
+    if (categoryId === 'salary' && GENERIC_KEYS.has(merchantKey)) {
+      // إيداع من غير اسم: نفتكر مبلغ الراتب بدل ما نخلي كل الإيداعات راتب
+      const same = state.txns.filter((t) => t.merchantKey === merchantKey && t.type === 'income');
+      state.settings.salaryAmount = amount || Math.max(...same.map((t) => t.amount));
+      let n = 0;
+      same.forEach((t) => { if (looksLikeSalary(t) && t.categoryId !== 'salary') { t.categoryId = 'salary'; n++; } });
+      return n;
+    }
     state.rules[merchantKey] = categoryId;
     let n = 0;
     state.txns.forEach((t) => { if (t.merchantKey === merchantKey && t.categoryId !== categoryId) { t.categoryId = categoryId; n++; } });
@@ -310,7 +327,6 @@
     }).join('') : '<div class="empty">مفيش سلف</div>';
   }
 
-  const GENERIC_KEYS = new Set(['ايداع', 'تحويل', 'غير معروف', 'استرداد']);
   /** شرح لما الدخل يبقى صفر في أول الشهر، واقتراح تحديد الراتب عشان الشهر يمشي معاه */
   function renderPeriodHint(inc) {
     let h = '';
@@ -576,7 +592,7 @@
           if (na !== (t.accountId || null)) { t.accountId = na; t.accountLocked = true; }
         }
         if (c && fd.get('learn')) {
-          const n = learn(t.merchantKey, c);
+          const n = learn(t.merchantKey, c, c === 'salary' ? t.amount : undefined);
           if (n > 0) toast(`اتعلمت 👍 واتصنّفت ${n} عمليات تانية`);
         }
       }
@@ -1105,8 +1121,8 @@
     const d = el.dataset;
     if (d.markSalary) {
       const t = state.txns.find((x) => x.id === d.markSalary);
+      learn(t.merchantKey, SALARY_CAT, t.amount);
       t.categoryId = SALARY_CAT;
-      if (!GENERIC_KEYS.has(t.merchantKey)) learn(t.merchantKey, SALARY_CAT);
       periodAnchor = new Date();
       save(); render();
       toast('تمام 👍 الشهر هيبدأ من يوم نزول الراتب');
