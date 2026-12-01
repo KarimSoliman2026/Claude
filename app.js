@@ -27,7 +27,7 @@
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 4, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, obligations: [], accounts: [],
+    return { version: 4, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, parseHints: { labels: [], templates: [] }, obligations: [], accounts: [],
       debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR', periodMode: 'salary', periodStarts: [], periodSkips: [] } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
@@ -35,6 +35,7 @@
     const st = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
     st.accounts = st.accounts || [];
     st.aliases = st.aliases || {};
+    st.parseHints = Object.assign({ labels: [], templates: [] }, st.parseHints);
     if (!(st.version >= 2)) {
       DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id)) st.categories.push(c); });
       st.version = 2;
@@ -169,6 +170,7 @@
       same.forEach((t) => { if (looksLikeSalary(t) && t.categoryId !== 'salary') { t.categoryId = 'salary'; n++; } });
       return n;
     }
+    if (GENERIC_KEYS.has(merchantKey)) return 0; // "غير معروف"/"إيداع": ما نعممش القسم على كل العمليات
     state.rules[merchantKey] = categoryId;
     let n = 0;
     state.txns.forEach((t) => { if (t.merchantKey === merchantKey && t.categoryId !== categoryId) { t.categoryId = categoryId; n++; } });
@@ -193,7 +195,7 @@
     const known = new Set(state.txns.map((t) => hashRaw(t.raw)).filter(Boolean));
     const res = { added: [], dups: 0, skipped: [], paid: [], newAccounts: [] };
     for (const raw of texts) {
-      const r = P.parse(raw, { defaultCurrency: state.settings.currency });
+      const r = P.parse(raw, { defaultCurrency: state.settings.currency, hints: state.parseHints });
       if (!r.ok) { res.skipped.push(r); continue; }
       const h = hashRaw(r.raw);
       if (known.has(h)) { res.dups++; continue; }
@@ -420,6 +422,50 @@
         <span class="amt ${neutral ? 'neutral' : t.type === 'income' ? 'in' : 'out'}">${neutral ? '⇄ ' : t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
   }
 
+  const isUnknownPlace = (t) => !t.merchant || t.merchant === 'غير معروف' || GENERIC_KEYS.has(t.merchantKey);
+  /** نعيد قراءة العمليات اللي مكانها مش معروف (بعد تحسين القراءة أو بعد ما المستخدم علّمنا) */
+  function reparseUnknown() {
+    let n = 0;
+    state.txns.forEach((t) => {
+      if (!t.raw || t.source !== 'sms' || !isUnknownPlace(t)) return;
+      const r = P.parse(t.raw, { defaultCurrency: state.settings.currency, hints: state.parseHints });
+      if (!r.ok || isUnknownPlace(r)) return;
+      t.merchant = state.aliases[r.merchantKey] || r.merchant;
+      t.merchantKey = state.aliases[r.merchantKey] ? P.merchantKey(state.aliases[r.merchantKey]) : r.merchantKey;
+      if (!t.categoryId) t.categoryId = guessCategory(t);
+      n++;
+    });
+    return n;
+  }
+
+  /** المستخدم ضغط على السطر اللي فيه اسم المكان */
+  function teachFromLine(txnId, idx) {
+    const t = state.txns.find((x) => x.id === txnId);
+    const h = P.hintFromLine(t.raw, idx);
+    if (!h || !h.name) { toast('السطر ده مفيهوش اسم'); return; }
+    const hints = state.parseHints;
+    if (h.label && !hints.labels.includes(h.label)) hints.labels.push(h.label);
+    if (h.template && !hints.templates.some((x) => x.first === h.template.first && x.idx === h.template.idx)) hints.templates.push(h.template);
+    t.merchant = state.aliases[P.merchantKey(h.name)] || h.name;
+    t.merchantKey = P.merchantKey(t.merchant);
+    if (!t.categoryId) t.categoryId = guessCategory(t);
+    // كل الرسايل اللي القاعدة الجديدة بتطلع منها اسم تاني (حتى لو كان متسجّل غلط)
+    let n = 0;
+    state.txns.forEach((x) => {
+      if (x === t || x.source !== 'sms' || !x.raw) return;
+      const name = P.taughtMerchant(x.raw, hints);
+      if (!name || name === x.merchant) return;
+      x.merchant = state.aliases[P.merchantKey(name)] || name;
+      x.merchantKey = P.merchantKey(x.merchant);
+      if (state.rules[x.merchantKey] || !x.categoryId) x.categoryId = guessCategory(x);
+      n++;
+    });
+    n += reparseUnknown();
+    save(); render();
+    toast(`اتعلمت 👍 ${n ? 'واتصلّحت ' + n + ' رسايل تانية' : 'وهطبّقها على الرسايل الجاية'}`);
+    editTxn(txnId);
+  }
+
   // ---------- صفحة تفاصيل الدخل / المصروف ----------
   const detail = { type: 'expense', sort: 'date', onlyFlags: false };
   /** حاجات ممكن تكون غلط: تكرار، تحويل محسوب مصروف/دخل، من غير قسم */
@@ -641,7 +687,14 @@
   function editTxn(id) {
     const t = state.txns.find((x) => x.id === id);
     if (!t) return;
+    const unknown = isUnknownPlace(t);
+    const teachHtml = t.raw ? (t.source === 'sms' ? `<div class="teach ${isUnknownPlace(t) ? 'need' : ''}">
+          <div class="hint" style="margin:0">${isUnknownPlace(t) ? '👇 مش عارف اسم المكان. <b>اضغط على السطر اللي فيه اسم المكان</b>، وهتعلّم منه للرسايل الجاية:' : 'اسم المكان غلط؟ اضغط على السطر اللي فيه الاسم الصح:'}</div>
+          ${P.bodyLines(t.raw).map((l, i) => `<button type="button" class="teach-line" data-teach="${esc(t.id)}" data-line="${i}">${esc(l)}</button>`).join('')}
+          ${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : '<div class="hint" style="margin:0">⚠️ الرسالة دي جت من غير اسم المرسل، فاتأكد من سطر "المرسل" في الاختصار.</div>'}
+        </div>` : `<div class="raw">${esc(t.raw)}</div>`) : '';
     openSheet(`<h2>${esc(t.merchant)}</h2>
+      ${unknown ? teachHtml : ''}
       <div class="grid">
         <label>النوع<select name="type"><option value="expense" ${t.type === 'expense' ? 'selected' : ''}>مصروف</option><option value="income" ${t.type === 'income' ? 'selected' : ''}>دخل</option></select></label>
         <label>المبلغ<input name="amount" type="number" step="0.01" value="${t.amount}" inputmode="decimal"></label>
@@ -650,9 +703,8 @@
       </div>
       <label>القسم<select name="category"><option value="">— غير مصنّف —</option>${catOptions(t.type, t.categoryId)}</select></label>
       ${state.accounts.length ? `<label>الحساب / البطاقة<select name="account">${accOptions(t.accountId)}</select></label>` : ''}
-      ${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : ''}
       <label class="check"><input type="checkbox" name="learn" checked> طبّق الاسم والقسم على كل العمليات من "${esc(t.merchant)}"، وافتكرهم للرسايل الجاية</label>
-      ${t.raw ? `<div class="raw">${esc(t.raw)}</div>` : ''}
+      ${unknown ? '' : teachHtml}
       <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel">إلغاء</button>
         <button class="btn danger" value="delete" style="margin-inline-start:auto">حذف</button></div>`,
     (fd, action) => {
@@ -1086,7 +1138,7 @@
     const texts = P.split($('#smsInput').value);
     if (!texts.length) { toast('الصق رسالة الأول'); return; }
     const known = new Set(state.txns.map((t) => hashRaw(t.raw)));
-    const items = texts.map((s) => ({ s, r: P.parse(s, { defaultCurrency: state.settings.currency }) }));
+    const items = texts.map((s) => ({ s, r: P.parse(s, { defaultCurrency: state.settings.currency, hints: state.parseHints }) }));
     const okCount = items.filter((i) => i.r.ok && !known.has(hashRaw(i.r.raw))).length;
     $('#parsePreview').innerHTML = items.map(({ r }) => {
       if (!r.ok) return `<div class="preview-item bad">✗ ${esc(r.reason)}<div class="meta">${esc(r.raw.slice(0, 80))}</div></div>`;
@@ -1204,6 +1256,8 @@
       $('#chartTip').textContent = hit.dataset.tip;
       return;
     }
+    const tl = e.target.closest('[data-teach]');
+    if (tl) { $('#sheet').close(); teachFromLine(tl.dataset.teach, +tl.dataset.line); return; }
     const det = e.target.closest('[data-detail],[data-sort],#detailBack');
     if (det) {
       if (det.id === 'detailBack') show('home');
@@ -1321,6 +1375,7 @@
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
+  if (reparseUnknown()) save();
   render();
   handleIncomingUrl();
 })();

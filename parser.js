@@ -7,6 +7,12 @@
 
   function normDigits(s) {
     return String(s || '')
+      // أشكال الحروف العربية "المعروضة" والرموز (زي ﷼) بترجع لحروف عادية
+      .normalize('NFKC')
+      .replace(/ی/g, 'ي').replace(/ک/g, 'ك')
+      // التطويل والحروف الخفية اللي بتيجي في الرسايل
+      .replace(/[\u0640\u200b-\u200d\u2060\ufeff]/g, '')
+      .replace(/[\u00a0\u2007\u202f]/g, ' ')
       .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
       .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
       .replace(/٫/g, '.')
@@ -103,7 +109,9 @@
     m = m.replace(new RegExp(CUR + '\\s*' + NUM + '.*$', 'i'), '');
     m = m.replace(/[;,،|]\s.*$/, '').replace(/\.\s.*$/, '');
     m = m.replace(/^[\s:：\-–]+|[\s:：\-–.,،;]+$/g, '');
-    m = m.replace(/^\d+\s*[-–]\s*/, ''); // "001 - STC" = "STC" 
+    m = m.replace(/^\d+\s*[-–]\s*/, '');
+    // "التاجر الشريك: X" اتلقطت من "التاجر": نشيل بقية العنوان لحد النقطتين
+    m = m.replace(/^[^:：\d]{1,20}[:：]\s*(?=\S)/, ''); // "001 - STC" = "STC" 
     return m.trim().slice(0, 60);
   }
 
@@ -115,7 +123,30 @@
   const PAY_TO = /(?:^|[\s\n])(?:لـ|ل)\s*[:：]\s*([^\n]+)/;
   const BILLER = /(?:^|[\s\n])(?:المفوتر|اسم\s+المفوتر|الجهة|الجهه|جهة\s+الدفع|biller|payee)\s*[:：]\s*([^\n]+)/i;
 
-  function extractMerchant(text, kind) {
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const firstLine = (text) => (text.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '');
+
+  /** اللي المستخدم علّمه للتطبيق: كلمة قبل اسم المكان، أو رقم السطر في نوع رسالة معيّن */
+  function fromHints(text, hints) {
+    if (!hints) return '';
+    for (const label of hints.labels || []) {
+      const m = new RegExp('(?:^|[\\s\\n])' + escRe(label) + '\\s*[:：]\\s*([^\\n]+)').exec(text);
+      const c = m && cleanMerchant(m[1]);
+      if (c && /[\p{L}]/u.test(c)) return c;
+    }
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const t of hints.templates || []) {
+      if (lines[0] === t.first && lines[t.idx]) {
+        const c = cleanMerchant(lines[t.idx]);
+        if (c && /[\p{L}]/u.test(c)) return c;
+      }
+    }
+    return '';
+  }
+
+  function extractMerchant(text, kind, hints) {
+    const taught = fromHints(text, hints);
+    if (taught) return taught;
     const tries =
       kind === 'deposit' || kind === 'refund' || kind === 'salary'
         ? [FROM_LABEL, MERCHANT_LABELS, FROM_LOOSE]
@@ -267,7 +298,7 @@
     const t = detectType(text);
     if (!t) { out.reason = 'لم يتم التعرف على نوع العملية'; return out; }
 
-    let merchant = extractMerchant(text, t.kind);
+    let merchant = extractMerchant(text, t.kind, opts.hints);
     if (!merchant) {
       merchant = { salary: 'راتب', withdrawal: 'سحب نقدي', deposit: 'إيداع', refund: 'استرداد', transfer: 'تحويل' }[t.kind] || 'غير معروف';
     }
@@ -296,7 +327,27 @@
     return t.split(re).map((s) => s.trim()).filter(Boolean);
   }
 
-  const api = { parse, split, merchantKey, normDigits, parseLooseDate };
+  /** نص الرسالة من غير سطور الاختصار (وصلت/المرسل/---)، مقسّم سطور */
+  function bodyLines(raw) {
+    return normDigits(raw).split('\n').map((l) => l.trim())
+      .filter((l) => l && !/^-{3,}$/.test(l) && !/^(?:وصلت|وصل|received|المرسل|sender)\s*[:：]/i.test(l));
+  }
+
+  /** المستخدم اختار السطر اللي فيه اسم المكان: نطلع منه "قاعدة" نستخدمها في الرسايل الجاية */
+  function hintFromLine(raw, lineIdx) {
+    const lines = bodyLines(raw);
+    const line = lines[lineIdx];
+    if (!line) return null;
+    const m = /^([^:：]{1,25})[:：]\s*(.*)$/.exec(line);
+    if (m && m[2] && /[\p{L}]/u.test(m[2]) && !/\d{4}/.test(m[1])) return { label: m[1].trim(), name: cleanMerchant(m[2]) || m[2].trim() };
+    if (m && !m[2] && lines[lineIdx + 1]) return { label: m[1].trim(), name: cleanMerchant(lines[lineIdx + 1]) };
+    return { template: { first: lines[0], idx: lineIdx }, name: cleanMerchant(line) || line };
+  }
+
+  /** اسم المكان من القواعد اللي المستخدم علّمها بس */
+  const taughtMerchant = (raw, hints) => fromHints(bodyLines(raw).join('\n'), hints);
+
+  const api = { parse, split, merchantKey, normDigits, parseLooseDate, bodyLines, hintFromLine, taughtMerchant };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SmsParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -114,6 +114,23 @@ assert.strictEqual(mk('شراء عبر نقاط البيع\nالمبلغ: 25.00 
 assert.strictEqual(mk('شراء عبر الإنترنت\nمبلغ: SAR 99.00\nبطاقة: 1234\nلدي:\nAMAZON SA\nفي: 01-12-26 10:00').merchantKey, 'AMAZON');
 assert.strictEqual(mk('شراء SAR 40.00 لدي: HUNGERSTATION بطاقة 1234 في 01/12/26 21:10').merchant, 'HUNGERSTATION');
 pass += 3;
+// حروف خفية وأشكال حروف مختلفة (ی فارسي، تطويل، مسافات خفية، ﷼)
+assert.strictEqual(mk('شراء\nمبلغ: 20 \ufdfc\nلد\u0640ی:\u200b ZAID MARKET').merchant, 'ZAID MARKET');
+assert.strictEqual(mk('شراء\nمبلغ: 20 \ufdfc\nلدى: ZAID').currency, 'SAR');
+// التعليم: كلمة قبل الاسم
+const odd = 'عملية شراء\nبطاقة:4455\nالمبلغ:SAR 30\nالتاجر الشريك: BURGER PLACE\nالوقت:13:00';
+let h = P.hintFromLine(odd, 3);
+assert.strictEqual(h.label, 'التاجر الشريك'); assert.strictEqual(h.name, 'BURGER PLACE');
+assert.strictEqual(P.parse(odd.replace('BURGER PLACE', 'PIZZA X'), { now, hints: { labels: [h.label] } }).merchant, 'PIZZA X');
+// التعليم: سطر من غير عنوان
+const bare = 'شراء مدى\nSAR 45\nCOFFEE DAY\n01/12/26';
+h = P.hintFromLine(bare, 2);
+assert.deepStrictEqual(h.template, { first: 'شراء مدى', idx: 2 });
+assert.strictEqual(P.parse('شراء مدى\nSAR 12\nTEA HOUSE\n02/12/26', { now, hints: { templates: [h.template] } }).merchant, 'TEA HOUSE');
+// سطور الاختصار ما بتتحسبش
+assert.deepStrictEqual(P.bodyLines('---\nوصلت: Dec 1, 2026 at 9:00 AM\nالمرسل: AlRajhiBank\nشراء\nلدى: X'), ['شراء', 'لدى: X']);
+assert.strictEqual(mk('عملية شراء\nالمبلغ:SAR 30\nالتاجر الشريك: BURGER PLACE').merchant, 'BURGER PLACE');
+pass += 8;
 // تنسيقات "التاريخ الحالي" الافتراضية في الأيفون
 const iso = (d) => d && P.parse('وصلت: ' + d + '\nPurchase SAR 5 at X', { now }).date;
 assert.strictEqual(iso('Nov 25, 2026 at 2:30 PM'), '2026-11-25T14:30');
