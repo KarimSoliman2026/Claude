@@ -103,6 +103,7 @@
     m = m.replace(new RegExp(CUR + '\\s*' + NUM + '.*$', 'i'), '');
     m = m.replace(/[;,،|]\s.*$/, '').replace(/\.\s.*$/, '');
     m = m.replace(/^[\s:：\-–]+|[\s:：\-–.,،;]+$/g, '');
+    m = m.replace(/^\d+\s*[-–]\s*/, ''); // "001 - STC" = "STC" 
     return m.trim().slice(0, 60);
   }
 
@@ -110,14 +111,17 @@
   const FROM_LABEL = /(?:^|[\s\n])(?:من|from|المرسل|sender)\s*[:：]\s*([^\n]+)/i;
   const FROM_LOOSE = /(?:^|[\s\n])(?:من|from)\s+(?!بطاق|حساب|card|account|your)([^\n]+)/i;
   const TO_LABEL = /(?:^|[\s\n])(?:إلى|الى|الي|to|المستفيد|beneficiary|لصالح)\s*[:：]?\s*([^\n]+)/i;
+  // الراجحي وغيره: "ل: اسم الجهة" أو "لـ: ..." (لازم نقطتين عشان ما نلقطش أي كلمة بتبدأ بـ ل)
+  const PAY_TO = /(?:^|[\s\n])(?:لـ|ل)\s*[:：]\s*([^\n]+)/;
+  const BILLER = /(?:^|[\s\n])(?:المفوتر|اسم\s+المفوتر|الجهة|الجهه|جهة\s+الدفع|biller|payee)\s*[:：]\s*([^\n]+)/i;
 
   function extractMerchant(text, kind) {
     const tries =
       kind === 'deposit' || kind === 'refund' || kind === 'salary'
         ? [FROM_LABEL, MERCHANT_LABELS, FROM_LOOSE]
         : kind === 'transfer'
-        ? [TO_LABEL, MERCHANT_LABELS]
-        : [MERCHANT_LABELS, FROM_LABEL, TO_LABEL];
+        ? [TO_LABEL, PAY_TO, BILLER, MERCHANT_LABELS]
+        : [MERCHANT_LABELS, PAY_TO, BILLER, FROM_LABEL, TO_LABEL, FROM_LOOSE];
     // تحويل لرقم حساب من غير اسم: نميّزه بآخر 4 أرقام (عشان تقدر تعلّم "ده حسابي الشخصي")
     const digitsAfter = (re) => {
       const m = re.exec(text);
@@ -137,8 +141,14 @@
     return '';
   }
 
+  const PLACE_WORDS = new Set(('SA SAU KSA SAUDI ARABIA RIYADH RIYAD JEDDAH JEDDA JEDAH DAMMAM MAKKAH MECCA MAKKA MAKAH ' +
+    'MADINAH MEDINA MADINA KHOBAR ALKHOBAR DHAHRAN TAIF ABHA TABUK BURAIDAH BURAYDAH HAIL JAZAN JIZAN NAJRAN QASSIM YANBU JUBAIL ' +
+    'AHSA ALAHSA HOFUF KHAMIS MUSHAIT EG EGY EGYPT CAIRO GIZA ALEXANDRIA AE UAE DUBAI ' +
+    'الرياض جده الدمام مكه المكرمه المدينه المنوره الخبر الظهران الطائف الطايف ابها تبوك بريده حائل جازان نجران القصيم ينبع الجبيل الاحساء ' +
+    'السعوديه القاهره الجيزه الاسكندريه مصر').split(/\s+/));
+
   function merchantKey(name) {
-    const acct = /^\s*تحويل\s+(إلى|الى|من)\s+(\d{4})\s*$/.exec(String(name || ''));
+    const acct = /^\s*تحويل\s+(إلى|الى|الي|من)\s+(\d{4})\s*$/.exec(String(name || ''));
     if (acct) return 'تحويل ' + (acct[1] === 'من' ? 'من' : 'الي') + ' ' + acct[2];
     const k = String(name || '')
       .toUpperCase()
@@ -148,7 +158,10 @@
       .replace(/[^\p{L}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    return k || String(name || '').trim().toUpperCase();
+    // فروع نفس المكان: نشيل المدينة/الدولة من الآخر ("ZAID MARKET RIYADH SA" = "ZAID MARKET")
+    const words = k.split(' ');
+    while (words.length > 1 && PLACE_WORDS.has(words[words.length - 1])) words.pop();
+    return words.join(' ') || String(name || '').trim().toUpperCase();
   }
 
   function pad(n) { return String(n).padStart(2, '0'); }

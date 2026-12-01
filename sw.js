@@ -1,5 +1,5 @@
 // كاش للتطبيق عشان يشتغل بدون إنترنت
-const CACHE = 'masroufi-v9';
+const CACHE = 'masroufi-v10';
 const FILES = ['./', 'index.html', 'styles.css', 'parser.js', 'logic.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -27,13 +27,14 @@
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 3, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, obligations: [], accounts: [],
+    return { version: 4, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, obligations: [], accounts: [],
       debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR', periodMode: 'salary', periodStarts: [], periodSkips: [] } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
   function migrate(s) {
     const st = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
     st.accounts = st.accounts || [];
+    st.aliases = st.aliases || {};
     if (!(st.version >= 2)) {
       DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id)) st.categories.push(c); });
       st.version = 2;
@@ -49,6 +50,15 @@
       st.version = 3;
     }
     st.debts = st.debts || [];
+    if (st.version < 4) {
+      // مفاتيح الأماكن اتحسّنت (فروع المدن بقت مكان واحد): نحدّث العمليات والقواعد المتعلَّمة
+      st.txns.forEach((t) => { if (t.merchant && !String(t.merchantKey || '').startsWith('__')) t.merchantKey = P.merchantKey(t.merchant); });
+      const rules = {};
+      Object.entries(st.rules || {}).forEach(([k, v]) => { const nk = P.merchantKey(k); if (!(nk in rules)) rules[nk] = v; });
+      st.rules = rules;
+      (st.obligations || []).forEach((o) => { if (o.merchantName) o.merchantKey = P.merchantKey(o.merchantName); });
+      st.version = 4;
+    }
     return st;
   }
   function load() {
@@ -190,7 +200,8 @@
       known.add(h);
       const t = {
         id: uid(), date: r.date, type: r.type, kind: r.kind, amount: r.amount, currency: r.currency,
-        merchant: r.merchant, merchantKey: r.merchantKey, card: r.card, balance: r.balance, raw: r.raw, source: 'sms',
+        merchant: state.aliases[r.merchantKey] || r.merchant,
+        merchantKey: state.aliases[r.merchantKey] ? P.merchantKey(state.aliases[r.merchantKey]) : r.merchantKey, card: r.card, balance: r.balance, raw: r.raw, source: 'sms',
         sender: r.sender || '',
       };
       let a = matchAccount(t);
@@ -640,7 +651,7 @@
       <label>القسم<select name="category"><option value="">— غير مصنّف —</option>${catOptions(t.type, t.categoryId)}</select></label>
       ${state.accounts.length ? `<label>الحساب / البطاقة<select name="account">${accOptions(t.accountId)}</select></label>` : ''}
       ${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : ''}
-      <label class="check"><input type="checkbox" name="learn" checked> طبّق على كل العمليات من "${esc(t.merchant)}" وافتكره بعد كده</label>
+      <label class="check"><input type="checkbox" name="learn" checked> طبّق الاسم والقسم على كل العمليات من "${esc(t.merchant)}"، وافتكرهم للرسايل الجاية</label>
       ${t.raw ? `<div class="raw">${esc(t.raw)}</div>` : ''}
       <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel">إلغاء</button>
         <button class="btn danger" value="delete" style="margin-inline-start:auto">حذف</button></div>`,
@@ -652,7 +663,15 @@
         t.type = fd.get('type');
         t.amount = Math.abs(parseFloat(fd.get('amount'))) || t.amount;
         const newName = String(fd.get('merchant')).trim();
-        if (newName && newName !== t.merchant) { t.merchant = newName; t.merchantKey = P.merchantKey(newName); }
+        if (newName && newName !== t.merchant) {
+          // تصحيح اسم المكان: لو "افتكره" متعلّم، كل الرسايل اللي فاتت واللي جاية بالاسم ده هتتصحح
+          const oldKey = t.merchantKey, newKey = P.merchantKey(newName);
+          if (fd.get('learn') && !GENERIC_KEYS.has(oldKey)) {
+            state.aliases[oldKey] = newName;
+            state.txns.forEach((x) => { if (x.merchantKey === oldKey) { x.merchant = newName; x.merchantKey = newKey; } });
+          }
+          t.merchant = newName; t.merchantKey = newKey;
+        }
         const d = fd.get('date'); if (d) t.date = d + t.date.slice(10);
         const c = fd.get('category') || null;
         t.categoryId = c;

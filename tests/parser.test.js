@@ -90,6 +90,25 @@ assert.strictEqual(rs.merchant, 'تحويل من 8899');
 rs = P.parse('حوالة واردة\nمبلغ: 700 SAR\nمن: SARA AHMED\nالى: 4321', { now });
 assert.strictEqual(rs.merchant, 'SARA AHMED');
 pass += 6;
+// صيغ الراجحي: لدى / ل: / لـ: / المفوتر / الجهة
+const mk = (sms) => P.parse(sms, { now });
+assert.strictEqual(mk('شراء\nبطاقة:4455;مدى\nمبلغ:SAR 20\nل:بقالة زيد\nفي:25-11-26 21:30').merchant, 'بقالة زيد');
+assert.strictEqual(mk('شراء\nعبر:4455;مدى-أبل باي\nبـ:SAR 64.50\nلـ:HUNGERSTATION\nفي:25-11-26').merchant, 'HUNGERSTATION');
+assert.strictEqual(mk('شراء\nبطاقة:4455;مدى\nمبلغ:SAR 20\nلدي: CAFE BATEEL\nفي:25-11-26').merchant, 'CAFE BATEEL');
+const rb = mk('سداد فاتورة\nمن: 1234\nمبلغ: SAR 230\nالمفوتر: 001 - STC\nالخدمة: فاتورة جوال');
+assert.strictEqual(rb.kind, 'bill'); assert.strictEqual(rb.merchant, 'STC');
+assert.strictEqual(mk('مدفوعات وزارة الداخلية\nمن:1234\nمبلغ:SAR 300\nالجهة: الجوازات').merchant, 'الجوازات');
+assert.strictEqual(mk('تم شراء من ZAID MARKET بمبلغ 20 ريال').merchant, 'ZAID MARKET');
+assert.strictEqual(mk('حوالة صادرة\nمبلغ: SAR 300\nل: MOHAMED SAMIR').merchant, 'MOHAMED SAMIR');
+// "ل" من غير نقطتين مش اسم مكان
+assert.notStrictEqual(mk('تم إيداع مبلغ SAR 100 ل حسابك').merchant, 'حسابك');
+// فروع نفس المكان = نفس المفتاح
+assert.strictEqual(P.merchantKey('ZAID MARKET RIYADH SA'), 'ZAID MARKET');
+assert.strictEqual(P.merchantKey('ZAID MARKET - JEDDAH'), 'ZAID MARKET');
+assert.strictEqual(P.merchantKey('بقالة زيد الرياض'), 'بقاله زيد');
+assert.strictEqual(P.merchantKey('RIYADH BANK'), 'RIYADH BANK');
+assert.strictEqual(P.merchantKey('تحويل الي 7519'), 'تحويل الي 7519');
+pass += 14;
 // تنسيقات "التاريخ الحالي" الافتراضية في الأيفون
 const iso = (d) => d && P.parse('وصلت: ' + d + '\nPurchase SAR 5 at X', { now }).date;
 assert.strictEqual(iso('Nov 25, 2026 at 2:30 PM'), '2026-11-25T14:30');
