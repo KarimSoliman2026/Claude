@@ -109,6 +109,11 @@ assert.strictEqual(P.merchantKey('بقالة زيد الرياض'), 'بقاله 
 assert.strictEqual(P.merchantKey('RIYADH BANK'), 'RIYADH BANK');
 assert.strictEqual(P.merchantKey('تحويل الي 7519'), 'تحويل الي 7519');
 pass += 14;
+// SAB (الأول): "لدي:"
+assert.strictEqual(mk('شراء عبر نقاط البيع\nالمبلغ: 25.00 ريال سعودي\nالبطاقة: ***1234\nلدي: ZAID MARKET\nالتاريخ: 01/12/2026 13:45').merchant, 'ZAID MARKET');
+assert.strictEqual(mk('شراء عبر الإنترنت\nمبلغ: SAR 99.00\nبطاقة: 1234\nلدي:\nAMAZON SA\nفي: 01-12-26 10:00').merchantKey, 'AMAZON');
+assert.strictEqual(mk('شراء SAR 40.00 لدي: HUNGERSTATION بطاقة 1234 في 01/12/26 21:10').merchant, 'HUNGERSTATION');
+pass += 3;
 // تنسيقات "التاريخ الحالي" الافتراضية في الأيفون
 const iso = (d) => d && P.parse('وصلت: ' + d + '\nPurchase SAR 5 at X', { now }).date;
 assert.strictEqual(iso('Nov 25, 2026 at 2:30 PM'), '2026-11-25T14:30');
