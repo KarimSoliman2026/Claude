@@ -243,6 +243,7 @@
 
   function renderHome() {
     const { list, inc, exp, net, moved } = totals(period);
+    renderPeriodHint(inc);
     $('#sumIncome').innerHTML = money(inc);
     $('#sumExpense').innerHTML = money(exp);
     $('#sumNet').innerHTML = money(net);
@@ -307,6 +308,29 @@
           <button class="btn small primary" data-debt-back="${esc(d.id)}">${owe ? '⬆️ رجّعت' : '⬇️ رجعلي'}</button>
         </div></div>`;
     }).join('') : '<div class="empty">مفيش سلف</div>';
+  }
+
+  const GENERIC_KEYS = new Set(['ايداع', 'تحويل', 'غير معروف', 'استرداد']);
+  /** شرح لما الدخل يبقى صفر في أول الشهر، واقتراح تحديد الراتب عشان الشهر يمشي معاه */
+  function renderPeriodHint(inc) {
+    let h = '';
+    const today = L.startOfDay(new Date());
+    const isCurrent = today >= period.start && today < period.end;
+    const noSalary = state.settings.periodMode !== 'day' && !state.txns.some((t) => t.categoryId === SALARY_CAT);
+    const incomes = state.txns.filter((t) => t.type === 'income' && !isNeutral(t));
+    if (noSalary && incomes.length) {
+      const cands = incomes.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
+      h += `<div class="card alert"><h2>💰 أنهي واحد فيهم الراتب؟</h2>
+        <p class="hint">مش لاقي الراتب، فالشهر دلوقتي بيبدأ يوم ${state.settings.startDay || 1} من كل شهر. حدّد إيداع الراتب، والشهر هيبدأ من يوم نزوله، والدخل هيظهر في الشهر الصح.</p>
+        ${cands.map((t) => `<div class="rank"><span><bdi>${esc(t.merchant)}</bdi> <small>${dateFmt.format(L.parseDate(t.date))}</small></span>
+          <span><b>${money(t.amount)}</b> <button class="btn small primary" data-mark-salary="${esc(t.id)}">ده الراتب</button></span></div>`).join('')}</div>`;
+    }
+    if (inc === 0 && isCurrent) {
+      const prevP = periodAt(L.addDays(period.start, -1));
+      const prevInc = totals(prevP).inc;
+      if (prevInc > 0) h += `<p class="hint period-note">📅 الشهر ده بدأ ${dateFmt.format(period.start)}، فالدخل لسه صفر. دخل الشهر اللي فات (${periodLabel(prevP)}) كان ${money(prevInc)}، اضغط على السهم اللي <b>يمين التاريخ</b> فوق عشان تشوفه.</p>`;
+    }
+    $('#periodHint').innerHTML = h;
   }
 
   /** بطاقة "علّمني": التجار الجدد اللي محتاجين تصنيف */
@@ -1076,9 +1100,18 @@
       $('#chartTip').textContent = hit.dataset.tip;
       return;
     }
-    const el = e.target.closest('[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    const el = e.target.closest('[data-mark-salary],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
+    if (d.markSalary) {
+      const t = state.txns.find((x) => x.id === d.markSalary);
+      t.categoryId = SALARY_CAT;
+      if (!GENERIC_KEYS.has(t.merchantKey)) learn(t.merchantKey, SALARY_CAT);
+      periodAnchor = new Date();
+      save(); render();
+      toast('تمام 👍 الشهر هيبدأ من يوم نزول الراتب');
+      return;
+    }
     if (d.debtTake) debtEntry(d.debtTake, true);
     else if (d.debtBack) debtEntry(d.debtBack, false);
     else if (d.editDebt) editDebt(d.editDebt);

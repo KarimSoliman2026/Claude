@@ -289,3 +289,6 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .report { display: grid; gap: 4px; background: var(--bg); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
 .report div { display: flex; justify-content: space-between; gap: 8px; }
 .report .sub { color: var(--muted); font-size: 13px; }
+
+.period-note { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 12px; }
+#periodHint .rank > span:last-child { display: flex; align-items: center; gap: 8px; flex: none; }
