@@ -274,6 +274,7 @@
         <button class="btn small" data-go="obl">إضافة قسط</button>`;
     }
     renderNeeds();
+    $('#startCard').hidden = state.txns.length > 0;
     const owe = state.debts.map((d) => [d, debtStatus(d)]).filter(([, s]) => Math.abs(s.balance) > 0.009);
     const dc = $('#debtCard');
     dc.hidden = !owe.length;
@@ -985,6 +986,31 @@
     else show(res.added.some((t) => !t.categoryId) ? 'home' : 'txns');
   }
 
+  /** تقرير لما الجلب ما يضيفش حاجة: عشان نعرف المشكلة فين */
+  function importReport(f, text, parts, res) {
+    const reasons = new Map();
+    res.skipped.forEach((r) => reasons.set(r.reason, (reasons.get(r.reason) || 0) + 1));
+    const samples = res.skipped.slice(-3).reverse();
+    let tip;
+    if (!text.trim()) tip = 'الملف فاضي. يعني الأتمتة لسه ما حفظتش أي رسالة. اتأكد إن "تشغيل فوراً" متفعّل، وإن الكلمة اللي في "الرسالة تحتوي على" موجودة فعلاً في رسائل البنك.';
+    else if (!parts.length) tip = 'مالقيتش رسائل جوه الملف.';
+    else tip = 'لقيت رسائل بس مقدرتش أقرا منها عمليات. صوّر الشاشة دي وابعتها عشان أظبّط التطبيق على شكل رسائل بنكك.';
+    openSheet(`<h2>نتيجة جلب الرسائل</h2>
+      <div class="report">
+        <div><span>الملف</span><b dir="ltr">${esc(f.name)} · ${Math.round(f.size / 102.4) / 10} KB</b></div>
+        <div><span>رسائل في الملف</span><b>${parts.length}</b></div>
+        <div><span>اتضافت</span><b>${res.added.length}</b></div>
+        <div><span>موجودة قبل كده</span><b>${res.dups}</b></div>
+        <div><span>اتجاهلت</span><b>${res.skipped.length}</b></div>
+        ${[...reasons].map(([r, n]) => `<div class="sub"><span>· ${esc(r)}</span><b>${n}</b></div>`).join('')}
+      </div>
+      <p class="hint" style="margin:0">${tip}</p>
+      ${samples.length ? '<div class="hint" style="margin:0">آخر رسائل ما اتقرتش:</div>' + samples.map((r) =>
+        `<div class="raw">${esc(r.reason)}\n—\n${esc(String(r.raw).slice(0, 400))}</div>`).join('') : ''}
+      ${!samples.length && text.trim() ? `<div class="raw">${esc(text.slice(-400))}</div>` : ''}
+      <div class="row"><button class="btn primary" value="ok">تمام</button></div>`, () => {});
+  }
+
   function handleIncomingUrl() {
     const params = new URLSearchParams(location.search || location.hash.slice(1));
     const text = params.get('sms') || params.get('text');
@@ -1026,15 +1052,18 @@
     if (!f) return;
     let text;
     try { text = await f.text(); } catch (err) { toast('مقدرتش أفتح الملف'); return; }
-    const res = importMessages(P.split(text));
+    const parts = P.split(text);
+    const res = importMessages(parts);
     state.settings.lastSync = new Date().toISOString();
     save();
     if (!res.added.length) {
       render();
-      toast(res.dups ? 'مفيش رسائل جديدة ✔' : 'مفيش عمليات في الملف ده');
+      if (res.dups && !res.skipped.length) { toast('مفيش رسائل جديدة ✔'); return; }
+      importReport(f, text, parts, res);
       return;
     }
     afterImport(res);
+    if (res.skipped.length > res.added.length) setTimeout(() => importReport(f, text, parts, res), 600);
   };
   const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   $('#installCard').hidden = standalone;
