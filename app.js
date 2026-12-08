@@ -15,19 +15,19 @@
     ['shopping', 'تسوق', '🛍️', 'expense'], ['health', 'صحة', '💊', 'expense'], ['transport', 'مواصلات', '🚗', 'expense'],
     ['cash', 'سحب نقدي', '💵', 'expense'], ['transfer_out', 'تحويلات', '↗️', 'expense'], ['other', 'أخرى', '📦', 'expense'],
     ['salary', 'راتب', '💰', 'income'], ['transfer_in', 'تحويل وارد', '↙️', 'income'], ['refund', 'استرداد', '↩️', 'income'],
-    ['other_income', 'دخل آخر', '➕', 'income'], ['personal', 'مصروفي الشخصي', '👛', 'expense'],
+    ['other_income', 'دخل آخر', '➕', 'income'], ['personal', 'مصروفي الشخصي', '👛', 'expense'], ['fees', 'رسوم بنكية', '🏧', 'expense'],
     ['wife', 'سلفة: مراتي', '👩', 'transfer'],
     ['own_transfer', 'تحويل بين حساباتي', '🔁', 'transfer'], ['card_payment', 'سداد البطاقة الائتمانية', '💳', 'transfer'],
   ].map(([id, name, icon, kind]) => (id === 'wife' ? { id, name, icon, kind, debtId: 'd_wife' } : { id, name, icon, kind }));
   const DEFAULT_DEBTS = [{ id: 'd_wife', name: 'مراتي', icon: '👩', direction: 'owe', categoryId: 'wife' }];
-  const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash', installment: 'installments' };
+  const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash', installment: 'installments', fee: 'fees' };
   const CUR_LABEL = { SAR: 'ر.س', EGP: 'ج.م', AED: 'د.إ', KWD: 'د.ك', USD: '$', EUR: '€' };
-  const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', installment: 'قسط', manual: 'يدوي' };
+  const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', installment: 'قسط', fee: 'رسوم', manual: 'يدوي' };
 
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 5, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, obligations: [], accounts: [],
+    return { version: 6, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, obligations: [], accounts: [],
       debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR', periodMode: 'salary', periodStarts: [], periodSkips: [] } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
@@ -50,6 +50,10 @@
       st.version = 3;
     }
     st.debts = st.debts || [];
+    if (st.version < 6) {
+      // أقسام افتراضية جديدة (رسوم بنكية)
+      DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id) && !c.debtId) st.categories.push(Object.assign({}, c)); });
+    }
     if (st.version < 5) {
       // دفتر التجار: مفتاح المكان = اسمه زي ما البنك كاتبه (ثابت)، والاسم اللي انت اخترته في aliases
       st.txns.forEach((t) => { if (!t.bankName) t.bankName = t.merchant; t.pending = false; });
@@ -65,7 +69,7 @@
       (st.obligations || []).forEach((o) => { if (o.merchantName) o.merchantKey = P.merchantKey(o.merchantName); });
       st.version = 4;
     }
-    st.version = 5;
+    st.version = 6;
     return st;
   }
   function load() {
@@ -1372,6 +1376,48 @@
     afterImport(res);
     if (res.skipped.length > res.added.length) setTimeout(() => importReport(f, text, parts, res), 600);
   };
+  // ---------- كشف الحساب ----------
+  /** العملية دي جت قبل كده من رسالة؟ نفس النوع والمبلغ، في خلال يومين (الكشف ساعات بيسجل بعد الرسالة بيوم) */
+  function findExisting(r, used) {
+    const d = L.parseDate(r.date);
+    let best = null, bestDiff = Infinity;
+    state.txns.forEach((t) => {
+      if (used.has(t.id) || t.type !== r.type || Math.abs(t.amount - r.amount) > 0.009) return;
+      const diff = Math.abs(L.parseDate(t.date) - d);
+      if (diff <= 2.5 * 864e5 && diff < bestDiff) { best = t; bestDiff = diff; }
+    });
+    return best;
+  }
+  function planStatement(parsed) {
+    const used = new Set();
+    const known = new Set(state.txns.map((t) => hashRaw(t.raw)));
+    return parsed.map((r) => {
+      if (known.has(hashRaw(r.raw))) return { r, dup: 'نفس الكشف اتضاف قبل كده' };
+      const ex = findExisting(r, used);
+      if (ex) { used.add(ex.id); return { r, dup: 'جت قبل كده من رسالة: ' + ex.merchant }; }
+      return { r };
+    });
+  }
+  function importStatement(plan) {
+    const res = { added: [], dups: 0, skipped: [], paid: [], newAccounts: [] };
+    plan.forEach(({ r, dup }) => {
+      if (dup) { res.dups++; return; }
+      const t = {
+        id: uid(), date: r.date, type: r.type, kind: r.kind, amount: r.amount, currency: r.currency,
+        merchant: state.aliases[r.merchantKey] || r.merchant, bankName: r.merchant, merchantKey: r.merchantKey,
+        balance: r.balance, raw: r.raw, source: 'statement', sender: '', accountId: null,
+      };
+      t.categoryId = guessCategory(t);
+      t.pending = !inBook(t.merchantKey) && !['withdrawal', 'fee'].includes(t.kind);
+      if (!t.pending) { const o = linkToObligation(t); if (o) res.paid.push(o.name); }
+      state.txns.push(t);
+      res.added.push(t);
+    });
+    state.txns.sort((x, y) => (x.date < y.date ? 1 : -1));
+    save();
+    return res;
+  }
+
   $('#pdfFile').onchange = async (e) => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -1379,12 +1425,37 @@
     const box = $('#pdfPreview');
     box.innerHTML = '<p class="hint">⏳ بقرا الكشف…</p>';
     try {
-      const r = await window.Statement.readPdf(f);
-      const text = window.Statement.mask(r.lines.slice(0, 120).map(window.Statement.lineText).join('\n'));
+      const S = window.Statement;
+      const r = await S.readPdf(f);
+      const parsed = S.extractRows(r.pages).map(S.rowToTxn).filter((x) => x.ok);
+      if (parsed.length) {
+        const plan = planStatement(parsed);
+        const fresh = plan.filter((p) => !p.dup);
+        const from = parsed[parsed.length - 1].date, to = parsed[0].date;
+        const range = [from, to].sort();
+        box.innerHTML = `<div class="report" style="margin-top:8px">
+            <div><span>الفترة</span><b>${dateFmt.format(L.parseDate(range[0]))} – ${dateFmt.format(L.parseDate(range[1]))}</b></div>
+            <div><span>عمليات في الكشف</span><b>${parsed.length}</b></div>
+            <div><span>جديدة</span><b>${fresh.length}</b></div>
+            <div class="sub"><span>· موجودة قبل كده (من الرسايل أو كشف قبل كده)</span><b>${plan.length - fresh.length}</b></div>
+          </div>
+          <div class="stmt-list">${plan.slice(0, 60).map(({ r: x, dup }) => `<div class="stmt-row ${dup ? 'dup' : ''}">
+            <span><b>${esc(x.merchant)}</b><small>${dateFmt.format(L.parseDate(x.date))} · ${KIND_LABEL[x.kind] || ''}${dup ? ' · ' + esc(dup) : ''}</small></span>
+            <b class="${x.type === 'income' ? 'in' : 'out'}">${x.type === 'income' ? '+' : '−'}${money(x.amount)}</b></div>`).join('')}
+            ${plan.length > 60 ? `<div class="hint">و ${plan.length - 60} عملية كمان</div>` : ''}</div>
+          ${fresh.length ? `<button class="btn primary block" id="stmtImport">إضافة ${fresh.length} عملية جديدة</button>
+            <p class="hint" style="margin:6px 0 0">الأماكن اللي في دفتر التجار هتتصنّف لوحدها، والجديدة هتروح للرسائل الجديدة عشان تأكدها.</p>`
+            : '<p class="hint">✅ كل عمليات الكشف موجودة عندك قبل كده.</p>'}`;
+        const btn = $('#stmtImport');
+        if (btn) btn.onclick = () => { box.innerHTML = ''; afterImport(importStatement(plan)); };
+        return;
+      }
+      // مالقيناش جدول: نعرض اللي اتقرا عشان نعرف الشكل
+      const text = S.mask(r.lines.slice(0, 120).map(S.lineText).join('\n'));
       box.innerHTML = r.lines.length
-        ? `<p class="hint" style="margin:8px 0 4px">قريت <b>${r.pages}</b> ${r.pages === 1 ? 'صفحة' : 'صفحات'} و<b>${r.lines.length}</b> سطر. ده أول جزء زي ما التطبيق شايفه (أرقام الحسابات الطويلة اتخبّت لوحدها):</p>
+        ? `<p class="hint" style="margin:8px 0 4px">ما عرفتش أقرا جدول العمليات من الكشف ده. ده اللي اتقرا منه (أرقام الحسابات الطويلة اتخبّت لوحدها):</p>
            <textarea id="pdfText" rows="12" dir="auto">${esc(text)}</textarea>
-           <p class="hint" style="margin:6px 0">قبل ما تبعته: <b>امسح اسمك</b> وأي رقم حساب أو آيبان لسه باين. وبعدين اضغط نسخ وابعتهولي في الشات.</p>
+           <p class="hint" style="margin:6px 0">امسح اسمك وأي رقم حساب لسه باين، واضغط نسخ وابعتهولي عشان أظبّط القراءة.</p>
            <button class="btn" id="pdfCopy">📋 نسخ</button>`
         : '<p class="hint">مالقيتش كلام جوه الملف. ممكن يكون الكشف صورة متصورة مش ملف PDF عادي. لو كده، ابعتلي صورة شاشة منه وأنا أشوف.</p>';
       const cp = $('#pdfCopy');

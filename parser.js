@@ -62,7 +62,7 @@
     return s;
   }
 
-  /** مبلغ من نص: "SAR 285.09" أو "1449.06 SAR" أو "SR 95" */
+  /** مبلغ من نص: "SAR 285.09" أو "1200.50 SAR" أو "SR 95" */
   function moneyIn(s, needCurrency) {
     let m = RE_CUR_NUM.exec(s);
     if (m) return { value: +m[2].replace(/,/g, ''), currency: normCurrency(m[1]) };

@@ -343,3 +343,13 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
   border-top: 1px solid var(--line); padding: 6px 0; }
 .limit-input:first-child { border-top: 0; }
 .limit-input input { width: 130px; flex: none; text-align: center; }
+
+.stmt-list { max-height: 340px; overflow: auto; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+.stmt-row { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.stmt-row:first-child { border-top: 0; }
+.stmt-row span { min-width: 0; }
+.stmt-row span b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.stmt-row small { color: var(--muted); }
+.stmt-row > b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stmt-row > b.in { color: var(--income); } .stmt-row > b.out { color: var(--expense); }
+.stmt-row.dup { opacity: .5; }
