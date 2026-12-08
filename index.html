@@ -43,6 +43,7 @@
       <div id="periodHint"></div>
       <div class="card reserve" id="reserveCard"></div>
       <div class="card reserve" id="debtCard" hidden></div>
+      <div class="card" id="limitCard" hidden></div>
       <div class="card alert" id="startCard" hidden>
         <h2>👋 لسه مفيش عمليات</h2>
         <ol class="steps">
@@ -172,6 +173,12 @@
         <p class="hint">التطبيق بيعرف كل رسالة جاية من أنهي حساب أو بطاقة من <b>اسم المرسل</b>، أو من آخر 4 أرقام في البطاقة.</p>
         <div id="accList"></div>
         <button class="btn small" data-add-acc style="margin-top:8px">＋ إضافة حساب / بطاقة</button>
+      </div>
+      <div class="card">
+        <h2>🎯 حدود الصرف الشهرية</h2>
+        <p class="hint">حط أقصى مبلغ لكل قسم في الشهر. التطبيق هينبّهك لما توصل <b>80%</b> منه، ولما تعدّيه. سيب الخانة فاضية لو القسم ملوش حد.</p>
+        <div id="limitList"></div>
+        <div id="notifyBox"></div>
       </div>
       <div class="card">
         <h2>الأقسام</h2>

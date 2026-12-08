@@ -232,7 +232,7 @@
     period = periodAt(periodAnchor);
     $('#periodLabel').textContent = periodLabel(period) + ' ▾';
     $('#nextPeriod').disabled = period.end > L.startOfDay(new Date());
-    renderHome(); renderInbox(); renderTxns(); renderDetail(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
+    renderHome(); renderLimits(); checkLimitAlerts(); renderInbox(); renderTxns(); renderDetail(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
   }
 
   function totals(p) {
@@ -1090,6 +1090,89 @@
     });
   }
 
+  // ---------- حدود الصرف ----------
+  const WARN_AT = 0.8;
+  const limitCats = () => state.categories.filter((c) => c.kind === 'expense' && +c.limit > 0);
+  /** صرفت كام من كل قسم ليه حد، في فترة معيّنة */
+  function limitStatus(p) {
+    const list = totals(p).counted.filter((t) => t.type === 'expense');
+    const today = L.startOfDay(new Date());
+    const isCurrent = today >= p.start && today < p.end;
+    const daysLeft = isCurrent && !p.open ? Math.max(1, Math.round((p.end - today) / 864e5)) : 0;
+    return limitCats().map((c) => {
+      const spent = list.filter((t) => t.categoryId === c.id).reduce((a, t) => a + t.amount, 0);
+      const ratio = spent / +c.limit;
+      return { c, spent, limit: +c.limit, ratio, left: +c.limit - spent, perDay: daysLeft ? (+c.limit - spent) / daysLeft : 0,
+        level: ratio >= 1 ? 'over' : ratio >= WARN_AT ? 'warn' : 'ok' };
+    }).sort((a, b) => b.ratio - a.ratio);
+  }
+
+  function renderLimits() {
+    const card = $('#limitCard');
+    const rows = limitStatus(period);
+    if (!rows.length) { card.hidden = true; } else {
+      card.hidden = false;
+      const bad = rows.filter((r) => r.level !== 'ok').length;
+      card.classList.toggle('alert', bad > 0);
+      card.innerHTML = `<h2>🎯 حدود الصرف${bad ? ` · <span class="limit-bad">${bad === 1 ? 'قسم محتاج انتباه' : bad + ' أقسام محتاجة انتباه'}</span>` : ''}</h2>` +
+        rows.map((r) => `<div class="limit-row ${r.level}" data-cat="${esc(r.c.id)}">
+          <div class="label"><span>${esc(r.c.icon)} ${esc(r.c.name)}</span><span class="val">${money(r.spent)} <small>من ${money(r.limit)}</small></span></div>
+          <div class="bar"><i style="width:${Math.min(100, Math.round(r.ratio * 100))}%"></i></div>
+          <div class="sub">${r.level === 'over' ? `⛔ عدّيت الحد بـ ${money(-r.left)}`
+            : r.level === 'warn' ? `⚠️ قرّبت: فاضل ${money(r.left)}${r.perDay ? `، يعني ${money(r.perDay)} في اليوم لآخر الشهر` : ''}`
+            : `فاضل ${money(r.left)}${r.perDay ? ` · ${money(r.perDay)} في اليوم` : ''}`}</div></div>`).join('');
+    }
+    // الإعدادات
+    const box = $('#limitList');
+    if (box && !box.contains(document.activeElement)) {
+      box.innerHTML = state.categories.filter((c) => c.kind === 'expense').map((c) => `<label class="limit-input">
+        <span>${esc(c.icon)} ${esc(c.name)}</span>
+        <input type="number" inputmode="decimal" min="0" step="50" placeholder="من غير حد" value="${+c.limit > 0 ? +c.limit : ''}" data-limit="${esc(c.id)}">
+      </label>`).join('');
+    }
+    const nb = $('#notifyBox');
+    if (nb) {
+      const can = 'Notification' in window;
+      const perm = can ? Notification.permission : 'unsupported';
+      nb.innerHTML = perm === 'granted' ? '<p class="hint" style="margin:8px 0 0">🔔 التنبيهات شغالة.</p>'
+        : `<p class="hint" style="margin:8px 0 6px">التنبيه بيظهر جوه التطبيق دايماً. ولو عايزه يظهر كمان كإشعار على الموبايل، فعّل الإشعارات${can ? '' : ' (محتاج تفتح التطبيق من أيقونة الشاشة الرئيسية)'}.</p>
+           ${can && perm !== 'denied' ? '<button class="btn small" id="notifyBtn">🔔 فعّل الإشعارات</button>' : ''}
+           ${perm === 'denied' ? '<p class="hint" style="margin:0">الإشعارات مقفولة. فعّلها من إعدادات الأيفون ← الإشعارات ← مصروفي.</p>' : ''}`;
+    }
+  }
+
+  function notify(title, body) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const opts = { body, icon: 'icon-180.png', tag: title };
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.ready.then((r) => r.showNotification(title, opts));
+      else new Notification(title, opts);
+    } catch (e) { /* ignore */ }
+  }
+
+  /** ننبّه مرة واحدة لكل مستوى (80% ثم 100%) لكل قسم في كل شهر */
+  function checkLimitAlerts() {
+    const p = periodAt(new Date());
+    const pk = L.ymd(p.start);
+    const sent = state.settings.limitAlerts = state.settings.limitAlerts || {};
+    const msgs = [];
+    limitStatus(p).forEach((r) => {
+      const key = pk + '|' + r.c.id;
+      const lvl = r.level === 'over' ? 2 : r.level === 'warn' ? 1 : 0;
+      if (lvl > (sent[key] || 0)) {
+        sent[key] = lvl;
+        msgs.push(lvl === 2
+          ? { t: `⛔ عدّيت حد ${r.c.name}`, b: `صرفت ${nf.format(Math.round(r.spent))} من ${nf.format(r.limit)}، يعني زيادة ${nf.format(Math.round(-r.left))}.` }
+          : { t: `⚠️ قرّبت من حد ${r.c.name}`, b: `صرفت ${nf.format(Math.round(r.spent))} من ${nf.format(r.limit)} (${Math.round(r.ratio * 100)}%). فاضل ${nf.format(Math.round(r.left))}.` });
+      }
+    });
+    Object.keys(sent).forEach((k) => { if (!k.startsWith(pk + '|')) delete sent[k]; }); // الشهور اللي فاتت
+    if (!msgs.length) return;
+    save();
+    msgs.forEach((m) => notify(m.t, m.b));
+    setTimeout(() => toast(msgs.map((m) => m.t).join(' · ')), 400);
+  }
+
   function editObligation(id) {
     const o = id ? state.obligations.find((x) => x.id === id) : null;
     const due = o ? o.nextDue : L.ymd(L.addMonths(new Date(), 1));
@@ -1300,6 +1383,10 @@
       $('#chartTip').textContent = hit.dataset.tip;
       return;
     }
+    if (e.target.id === 'notifyBtn') {
+      Notification.requestPermission().then(() => { render(); if (Notification.permission === 'granted') notify('🔔 التنبيهات اشتغلت', 'هنبّهك لما تقرّب من حد أي قسم.'); });
+      return;
+    }
     const det = e.target.closest('[data-detail],[data-sort],#detailBack');
     if (det) {
       if (det.id === 'detailBack') show('home');
@@ -1307,7 +1394,7 @@
       else { detail.sort = det.dataset.sort; renderDetail(); }
       return;
     }
-    const el = e.target.closest('[data-confirm],[data-confirm-all],[data-del-txn],[data-book],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    const el = e.target.closest('[data-confirm],[data-confirm-all],[data-del-txn],[data-book],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row,.limit-row');
     if (!el) return;
     const d = el.dataset;
     if (d.confirm) { confirmGroup(d.confirm, el.closest('.inbox-group')); return; }
@@ -1349,7 +1436,7 @@
       save(); render();
     }
     else if (d.go) show(d.go);
-    else if (el.classList.contains('bar-row')) {
+    else if (el.classList.contains('bar-row') || el.classList.contains('limit-row')) {
       const c = cat(d.cat);
       $('#txnFilter').value = c ? 'all' : 'uncat';
       $('#txnSearch').value = c ? c.name : '';
@@ -1358,6 +1445,18 @@
   });
 
   document.addEventListener('change', (e) => {
+    if (e.target.dataset && e.target.dataset.limit) {
+      const c = cat(e.target.dataset.limit);
+      const v = Math.abs(parseFloat(e.target.value));
+      if (v > 0) c.limit = v; else delete c.limit;
+      // تغيير الحد: نسمح بالتنبيه تاني لو القسم لسه فوق الحد الجديد
+      const pk = L.ymd(periodAt(new Date()).start) + '|' + c.id;
+      if (state.settings.limitAlerts) delete state.settings.limitAlerts[pk];
+      e.target.blur();
+      save(); render();
+      toast(v > 0 ? `حد ${c.name}: ${nf.format(v)} 👍` : `اتشال حد ${c.name}`);
+      return;
+    }
     if (e.target.id === 'onlyFlags') { detail.onlyFlags = e.target.checked; renderDetail(); }
   });
   $('#manualForm [name=type]').onchange = renderMerchantList;

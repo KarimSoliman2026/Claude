@@ -326,3 +326,20 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .book-row .mid { flex: 1; min-width: 0; }
 .book-row .mid b { display: block; font-weight: 600; }
 .book-row .mid small { color: var(--muted); }
+
+.limit-row { margin-bottom: 12px; cursor: pointer; }
+.limit-row .label { display: flex; justify-content: space-between; gap: 8px; }
+.limit-row .val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+.limit-row .val small { color: var(--muted); font-weight: 400; }
+.limit-row .bar { height: 10px; background: var(--line); border-radius: 99px; overflow: hidden; margin: 5px 0 3px; }
+.limit-row .bar i { display: block; height: 100%; border-radius: 99px; background: var(--income); }
+.limit-row.warn .bar i { background: var(--warn); }
+.limit-row.over .bar i { background: var(--danger); }
+.limit-row .sub { font-size: 13px; color: var(--muted); }
+.limit-row.warn .sub { color: var(--warn); font-weight: 600; }
+.limit-row.over .sub { color: var(--danger); font-weight: 600; }
+.limit-bad { color: var(--danger); font-size: 14px; }
+.limit-input { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); font-size: 14px;
+  border-top: 1px solid var(--line); padding: 6px 0; }
+.limit-input:first-child { border-top: 0; }
+.limit-input input { width: 130px; flex: none; text-align: center; }
