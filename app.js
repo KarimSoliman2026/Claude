@@ -1372,6 +1372,31 @@
     afterImport(res);
     if (res.skipped.length > res.added.length) setTimeout(() => importReport(f, text, parts, res), 600);
   };
+  $('#pdfFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const box = $('#pdfPreview');
+    box.innerHTML = '<p class="hint">⏳ بقرا الكشف…</p>';
+    try {
+      const r = await window.Statement.readPdf(f);
+      const text = window.Statement.mask(r.lines.slice(0, 120).map(window.Statement.lineText).join('\n'));
+      box.innerHTML = r.lines.length
+        ? `<p class="hint" style="margin:8px 0 4px">قريت <b>${r.pages}</b> ${r.pages === 1 ? 'صفحة' : 'صفحات'} و<b>${r.lines.length}</b> سطر. ده أول جزء زي ما التطبيق شايفه (أرقام الحسابات الطويلة اتخبّت لوحدها):</p>
+           <textarea id="pdfText" rows="12" dir="auto">${esc(text)}</textarea>
+           <p class="hint" style="margin:6px 0">قبل ما تبعته: <b>امسح اسمك</b> وأي رقم حساب أو آيبان لسه باين. وبعدين اضغط نسخ وابعتهولي في الشات.</p>
+           <button class="btn" id="pdfCopy">📋 نسخ</button>`
+        : '<p class="hint">مالقيتش كلام جوه الملف. ممكن يكون الكشف صورة متصورة مش ملف PDF عادي. لو كده، ابعتلي صورة شاشة منه وأنا أشوف.</p>';
+      const cp = $('#pdfCopy');
+      if (cp) cp.onclick = async () => {
+        const t = $('#pdfText');
+        try { await navigator.clipboard.writeText(t.value); toast('اتنسخ ✔'); }
+        catch (err) { t.select(); toast('اضغط مطولاً واختار نسخ'); }
+      };
+    } catch (err) {
+      box.innerHTML = `<p class="hint">⚠️ مقدرتش أقرا الملف: ${esc(err.message || err)}</p>`;
+    }
+  };
   const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   $('#installCard').hidden = standalone;
 

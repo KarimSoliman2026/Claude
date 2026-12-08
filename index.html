@@ -96,6 +96,12 @@
         <div id="parsePreview"></div>
       </div>
       <div class="card">
+        <h2>📄 كشف حساب (PDF)</h2>
+        <p class="hint">الخطوة الأولى: التطبيق يقرا الكشف <b>على موبايلك بس</b>، ويوريك قرا إيه بالظبط. ابعت اللي هيظهرلك، عشان أكمّل قراءة العمليات وتوزيعها على الأقسام.</p>
+        <label class="btn primary">📄 اختار كشف الحساب<input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden></label>
+        <div id="pdfPreview"></div>
+      </div>
+      <div class="card">
         <h2>إضافة عملية يدوية (كاش)</h2>
         <form id="manualForm" class="grid">
           <label>النوع
@@ -229,6 +235,7 @@
 
   <script src="parser.js"></script>
   <script src="logic.js"></script>
+  <script src="statement.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
