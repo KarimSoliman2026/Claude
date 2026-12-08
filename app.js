@@ -20,14 +20,14 @@
     ['own_transfer', 'تحويل بين حساباتي', '🔁', 'transfer'], ['card_payment', 'سداد البطاقة الائتمانية', '💳', 'transfer'],
   ].map(([id, name, icon, kind]) => (id === 'wife' ? { id, name, icon, kind, debtId: 'd_wife' } : { id, name, icon, kind }));
   const DEFAULT_DEBTS = [{ id: 'd_wife', name: 'مراتي', icon: '👩', direction: 'owe', categoryId: 'wife' }];
-  const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash' };
+  const KIND_DEFAULT_CAT = { salary: 'salary', refund: 'refund', withdrawal: 'cash', installment: 'installments' };
   const CUR_LABEL = { SAR: 'ر.س', EGP: 'ج.م', AED: 'د.إ', KWD: 'د.ك', USD: '$', EUR: '€' };
-  const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', manual: 'يدوي' };
+  const KIND_LABEL = { purchase: 'شراء', withdrawal: 'سحب', deposit: 'إيداع', salary: 'راتب', transfer: 'تحويل', bill: 'سداد', refund: 'استرداد', installment: 'قسط', manual: 'يدوي' };
 
   // ---------- التخزين ----------
   let state = load();
   function blank() {
-    return { version: 4, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, parseHints: { labels: [], templates: [] }, obligations: [], accounts: [],
+    return { version: 5, txns: [], categories: DEFAULT_CATS.map((c) => Object.assign({}, c)), rules: {}, aliases: {}, obligations: [], accounts: [],
       debts: DEFAULT_DEBTS.map((d) => Object.assign({}, d)), settings: { startDay: 1, currency: 'SAR', periodMode: 'salary', periodStarts: [], periodSkips: [] } };
   }
   /** يكمّل أي بيانات قديمة بالحاجات الجديدة (أقسام افتراضية جديدة، الحسابات) */
@@ -35,7 +35,6 @@
     const st = Object.assign(blank(), s, { settings: Object.assign(blank().settings, s.settings) });
     st.accounts = st.accounts || [];
     st.aliases = st.aliases || {};
-    st.parseHints = Object.assign({ labels: [], templates: [] }, st.parseHints);
     if (!(st.version >= 2)) {
       DEFAULT_CATS.forEach((c) => { if (!st.categories.some((x) => x.id === c.id)) st.categories.push(c); });
       st.version = 2;
@@ -51,6 +50,12 @@
       st.version = 3;
     }
     st.debts = st.debts || [];
+    if (st.version < 5) {
+      // دفتر التجار: مفتاح المكان = اسمه زي ما البنك كاتبه (ثابت)، والاسم اللي انت اخترته في aliases
+      st.txns.forEach((t) => { if (!t.bankName) t.bankName = t.merchant; t.pending = false; });
+      delete st.parseHints;
+      delete st.settings.salaryAmount;
+    }
     if (st.version < 4) {
       // مفاتيح الأماكن اتحسّنت (فروع المدن بقت مكان واحد): نحدّث العمليات والقواعد المتعلَّمة
       st.txns.forEach((t) => { if (t.merchant && !String(t.merchantKey || '').startsWith('__')) t.merchantKey = P.merchantKey(t.merchant); });
@@ -60,6 +65,7 @@
       (st.obligations || []).forEach((o) => { if (o.merchantName) o.merchantKey = P.merchantKey(o.merchantName); });
       st.version = 4;
     }
+    st.version = 5;
     return st;
   }
   function load() {
@@ -146,35 +152,30 @@
   }
   const catFits = (c, t) => c && (c.kind === t.type || c.kind === 'transfer');
 
-  // أسماء عامة من غير جهة واضحة: ما ينفعش نتعلم منها "كل إيداع = راتب"
-  const GENERIC_KEYS = new Set(['ايداع', 'تحويل', 'غير معروف', 'استرداد']);
-  /** الراتب اللي جاي من غير اسم جهة: بنعرفه من مبلغه (فرق لحد 25%) */
-  const looksLikeSalary = (t) => {
-    const sa = +state.settings.salaryAmount;
-    return t.type === 'income' && sa > 0 && GENERIC_KEYS.has(t.merchantKey) && Math.abs(t.amount - sa) / sa <= 0.25;
-  };
+  // أسماء عامة من غير جهة واضحة: ما بتتحفظش في الدفتر
+  const GENERIC_KEYS = new Set(['ايداع', 'تحويل', 'غير معروف', 'استرداد', 'سحب نقدي', 'قسط', 'راتب']);
+  const inBook = (key) => !GENERIC_KEYS.has(key) && Object.prototype.hasOwnProperty.call(state.rules, key);
 
   function guessCategory(t) {
-    if (looksLikeSalary(t)) return 'salary';
     if (state.rules[t.merchantKey]) return state.rules[t.merchantKey];
     const a = acc(t.accountId);
     if (a && a.defaultCategoryId && catFits(cat(a.defaultCategoryId), t)) return a.defaultCategoryId;
     return KIND_DEFAULT_CAT[t.kind] || null;
   }
-  function learn(merchantKey, categoryId, amount) {
-    if (categoryId === 'salary' && GENERIC_KEYS.has(merchantKey)) {
-      // إيداع من غير اسم: نفتكر مبلغ الراتب بدل ما نخلي كل الإيداعات راتب
-      const same = state.txns.filter((t) => t.merchantKey === merchantKey && t.type === 'income');
-      state.settings.salaryAmount = amount || Math.max(...same.map((t) => t.amount));
-      let n = 0;
-      same.forEach((t) => { if (looksLikeSalary(t) && t.categoryId !== 'salary') { t.categoryId = 'salary'; n++; } });
-      return n;
-    }
-    if (GENERIC_KEYS.has(merchantKey)) return 0; // "غير معروف"/"إيداع": ما نعممش القسم على كل العمليات
+  /** دفتر التجار: القسم والاسم اللي انت اخترتهم لمكان، بيتطبقوا على كل رسايله اللي فاتت واللي جاية */
+  function learn(merchantKey, categoryId) {
+    if (GENERIC_KEYS.has(merchantKey)) return 0;
     state.rules[merchantKey] = categoryId;
     let n = 0;
-    state.txns.forEach((t) => { if (t.merchantKey === merchantKey && t.categoryId !== categoryId) { t.categoryId = categoryId; n++; } });
+    state.txns.forEach((t) => { if (t.merchantKey === merchantKey) { if (t.categoryId !== categoryId) n++; t.categoryId = categoryId; t.pending = false; } });
     return n;
+  }
+  function renamePlace(merchantKey, name) {
+    if (GENERIC_KEYS.has(merchantKey)) return;
+    const bank = (state.txns.find((t) => t.merchantKey === merchantKey) || {}).bankName;
+    if (!name || name === bank) delete state.aliases[merchantKey];
+    else state.aliases[merchantKey] = name;
+    state.txns.forEach((t) => { if (t.merchantKey === merchantKey) t.merchant = name || t.bankName || t.merchant; });
   }
 
   function linkToObligation(t) {
@@ -195,15 +196,15 @@
     const known = new Set(state.txns.map((t) => hashRaw(t.raw)).filter(Boolean));
     const res = { added: [], dups: 0, skipped: [], paid: [], newAccounts: [] };
     for (const raw of texts) {
-      const r = P.parse(raw, { defaultCurrency: state.settings.currency, hints: state.parseHints });
+      const r = P.parse(raw, { defaultCurrency: state.settings.currency });
       if (!r.ok) { res.skipped.push(r); continue; }
       const h = hashRaw(r.raw);
       if (known.has(h)) { res.dups++; continue; }
       known.add(h);
       const t = {
         id: uid(), date: r.date, type: r.type, kind: r.kind, amount: r.amount, currency: r.currency,
-        merchant: state.aliases[r.merchantKey] || r.merchant,
-        merchantKey: state.aliases[r.merchantKey] ? P.merchantKey(state.aliases[r.merchantKey]) : r.merchantKey, card: r.card, balance: r.balance, raw: r.raw, source: 'sms',
+        merchant: state.aliases[r.merchantKey] || r.merchant, bankName: r.merchant,
+        merchantKey: r.merchantKey, card: r.card, fee: r.fee, balance: r.balance, raw: r.raw, source: 'sms',
         sender: r.sender || '',
       };
       let a = matchAccount(t);
@@ -215,8 +216,9 @@
       }
       t.accountId = a ? a.id : null;
       t.categoryId = guessCategory(t);
-      const o = linkToObligation(t);
-      if (o) res.paid.push(o.name);
+      // مكان مش في الدفتر = رسالة جديدة لازم تتأكد الأول (السحب من الصراف بيتسجل على طول)
+      t.pending = !inBook(t.merchantKey) && t.kind !== 'withdrawal';
+      if (!t.pending) { const o = linkToObligation(t); if (o) res.paid.push(o.name); }
       state.txns.push(t);
       res.added.push(t);
     }
@@ -230,11 +232,11 @@
     period = periodAt(periodAnchor);
     $('#periodLabel').textContent = periodLabel(period) + ' ▾';
     $('#nextPeriod').disabled = period.end > L.startOfDay(new Date());
-    renderHome(); renderTxns(); renderDetail(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
+    renderHome(); renderInbox(); renderTxns(); renderDetail(); renderAnalysis(); renderObl(); renderDebts(); renderSettings(); renderBadges(); renderMerchantList();
   }
 
   function totals(p) {
-    const list = state.txns.filter((t) => inPeriod(t, p));
+    const list = state.txns.filter((t) => !t.pending && inPeriod(t, p));
     const counted = list.filter((t) => !isNeutral(t));
     const inc = counted.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
     const exp = counted.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
@@ -304,7 +306,7 @@
       rc.innerHTML = `<h2>🏦 الأقساط</h2><p class="hint">ضيف أقساطك الشهرية أو الربع سنوية عشان التطبيق يتابع معاك التحويش.</p>
         <button class="btn small" data-go="obl">إضافة قسط</button>`;
     }
-    renderNeeds();
+    renderInboxCard();
     $('#startCard').hidden = state.txns.length > 0;
     const owe = state.debts.map((d) => [d, debtStatus(d)]).filter(([, s]) => Math.abs(s.balance) > 0.009);
     const dc = $('#debtCard');
@@ -345,14 +347,9 @@
     let h = '';
     const today = L.startOfDay(new Date());
     const isCurrent = today >= period.start && today < period.end;
-    const noSalary = state.settings.periodMode !== 'day' && !state.txns.some((t) => t.categoryId === SALARY_CAT);
-    const incomes = state.txns.filter((t) => t.type === 'income' && !isNeutral(t));
-    if (noSalary && incomes.length) {
-      const cands = incomes.slice().sort((a, b) => b.amount - a.amount).slice(0, 3);
-      h += `<div class="card alert"><h2>💰 أنهي واحد فيهم الراتب؟</h2>
-        <p class="hint">مش لاقي الراتب، فالشهر دلوقتي بيبدأ يوم ${state.settings.startDay || 1} من كل شهر. حدّد إيداع الراتب، والشهر هيبدأ من يوم نزوله، والدخل هيظهر في الشهر الصح.</p>
-        ${cands.map((t) => `<div class="rank"><span><bdi>${esc(t.merchant)}</bdi> <small>${dateFmt.format(L.parseDate(t.date))}</small></span>
-          <span><b>${money(t.amount)}</b> <button class="btn small primary" data-mark-salary="${esc(t.id)}">ده الراتب</button></span></div>`).join('')}</div>`;
+    const noSalary = state.settings.periodMode !== 'day' && !state.txns.some((t) => t.categoryId === SALARY_CAT && !t.pending);
+    if (noSalary && state.txns.some((t) => t.type === 'income')) {
+      h += `<p class="hint period-note">💰 لسه ما حددتش الراتب، فالشهر بيبدأ يوم ${state.settings.startDay || 1}. لما تأكد إيداع الراتب في الرسايل الجديدة، اختار له قسم <b>راتب</b>، والشهر هيمشي مع نزوله.</p>`;
     }
     if (inc === 0 && isCurrent) {
       const prevP = periodAt(L.addDays(period.start, -1));
@@ -362,32 +359,16 @@
     $('#periodHint').innerHTML = h;
   }
 
-  /** بطاقة "علّمني": التجار الجدد اللي محتاجين تصنيف */
-  function renderNeeds() {
-    const groups = new Map();
-    state.txns.filter((t) => !t.categoryId).forEach((t) => {
-      const g = groups.get(t.merchantKey) || { key: t.merchantKey, name: t.merchant, type: t.type, kind: t.kind, n: 0, sum: 0 };
-      g.n++; g.sum += t.amount; groups.set(t.merchantKey, g);
-    });
+  /** كارت الرئيسية: رسايل جديدة مستنية تأكيد */
+  function renderInboxCard() {
+    const n = state.txns.filter((t) => t.pending).length;
+    const newAccs = state.accounts.filter((a) => a.auto).length;
     const card = $('#needsCard');
-    const newAccs = state.accounts.filter((a) => a.auto);
-    if (!groups.size && !newAccs.length) { card.hidden = true; return; }
-    card.hidden = false;
+    card.hidden = !n && !newAccs;
     card.classList.add('alert');
-    const arr = [...groups.values()].sort((a, b) => b.sum - a.sum).slice(0, 6);
-    card.innerHTML = (newAccs.length ? `<h2>📨 رسائل من مرسل جديد</h2>
-      <p class="hint">سمّي الحساب أو البطاقة اللي بتبعت الرسائل دي (مثلاً "فيزا المشتريات")، وبعد كده أي رسالة منه هتتعرف لوحدها.</p>` +
-      newAccs.map((a) => `<div class="learn"><div class="who"><b>${esc(a.name)}</b>
-        <button class="btn small primary" data-edit-acc="${esc(a.id)}">سمّيه</button></div></div>`).join('') : '') +
-      (groups.size ? `<h2 ${newAccs.length ? 'style="margin-top:14px"' : ''}>🧠 علّمني: الأماكن دي تبع إيه؟</h2>
-      <p class="hint">اختار القسم مرة واحدة، وبعد كده أي عملية من نفس المكان هتتصنّف لوحدها.</p>` : '') +
-      arr.map((g) => `<div class="learn" data-key="${esc(g.key)}">
-        <div class="who"><b>${esc(g.name)}</b><span>${g.n > 1 ? g.n + ' عمليات · ' : ''}${money(g.sum)}</span></div>
-        <div class="chips">${state.categories.filter((c) => c.kind === g.type || c.kind === 'transfer')
-          .sort((a, b) => ['transfer', 'deposit'].includes(g.kind) ? (b.kind === 'transfer') - (a.kind === 'transfer') : 0).map((c) =>
-          `<button class="chip ${c.kind === 'transfer' ? 'neutral' : ''}" data-learn="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}
-          <button class="chip" data-newcat="${g.type}">＋ قسم جديد</button></div></div>`).join('') +
-      (groups.size > 6 ? `<div class="hint">و ${groups.size - 6} أماكن كمان في صفحة العمليات</div>` : '');
+    card.innerHTML = `<h2>📥 ${n ? (n === 1 ? 'رسالة جديدة محتاجة تأكيد' : n + ' رسائل جديدة محتاجة تأكيد') : 'مرسل جديد محتاج اسم'}</h2>
+      <p class="hint">الرسايل دي لسه مش محسوبة في الأرقام. أكّد اسم المكان وقسمه مرة واحدة، والتطبيق هيفتكره للرسايل الجاية.</p>
+      <button class="btn primary" data-go="inbox">راجع الرسايل</button>`;
   }
 
   function renderTxns() {
@@ -417,53 +398,9 @@
     const when = opts.withDate ? dateFmt.format(L.parseDate(t.date)) : t.date.slice(11, 16);
     return `<button class="txn ${opts.flag ? 'flagged' : ''}" data-txn="${esc(t.id)}">
         <span class="ic">${c ? esc(c.icon) : '❓'}</span>
-        <span class="mid"><b>${esc(t.merchant)}</b><small>${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''}${a ? ' · ' + esc(a.icon + ' ' + a.name) : ''} · ${when}</small>
+        <span class="mid"><b>${esc(t.merchant)}</b><small>${t.pending ? '<span class="tag-uncat">📥 جديدة، محتاجة تأكيد</span> · ' : ''}${c ? esc(c.name) : '<span class="tag-uncat">اضغط للتصنيف</span>'} · ${KIND_LABEL[t.kind] || ''}${a ? ' · ' + esc(a.icon + ' ' + a.name) : ''} · ${when}</small>
           ${opts.flag ? `<small class="flag">⚠️ ${opts.flag}</small>` : ''}</span>
         <span class="amt ${neutral ? 'neutral' : t.type === 'income' ? 'in' : 'out'}">${neutral ? '⇄ ' : t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
-  }
-
-  const isUnknownPlace = (t) => !t.merchant || t.merchant === 'غير معروف' || GENERIC_KEYS.has(t.merchantKey);
-  /** نعيد قراءة العمليات اللي مكانها مش معروف (بعد تحسين القراءة أو بعد ما المستخدم علّمنا) */
-  function reparseUnknown() {
-    let n = 0;
-    state.txns.forEach((t) => {
-      if (!t.raw || t.source !== 'sms' || !isUnknownPlace(t)) return;
-      const r = P.parse(t.raw, { defaultCurrency: state.settings.currency, hints: state.parseHints });
-      if (!r.ok || isUnknownPlace(r)) return;
-      t.merchant = state.aliases[r.merchantKey] || r.merchant;
-      t.merchantKey = state.aliases[r.merchantKey] ? P.merchantKey(state.aliases[r.merchantKey]) : r.merchantKey;
-      if (!t.categoryId) t.categoryId = guessCategory(t);
-      n++;
-    });
-    return n;
-  }
-
-  /** المستخدم ضغط على السطر اللي فيه اسم المكان */
-  function teachFromLine(txnId, idx) {
-    const t = state.txns.find((x) => x.id === txnId);
-    const h = P.hintFromLine(t.raw, idx);
-    if (!h || !h.name) { toast('السطر ده مفيهوش اسم'); return; }
-    const hints = state.parseHints;
-    if (h.label && !hints.labels.includes(h.label)) hints.labels.push(h.label);
-    if (h.template && !hints.templates.some((x) => x.first === h.template.first && x.idx === h.template.idx)) hints.templates.push(h.template);
-    t.merchant = state.aliases[P.merchantKey(h.name)] || h.name;
-    t.merchantKey = P.merchantKey(t.merchant);
-    if (!t.categoryId) t.categoryId = guessCategory(t);
-    // كل الرسايل اللي القاعدة الجديدة بتطلع منها اسم تاني (حتى لو كان متسجّل غلط)
-    let n = 0;
-    state.txns.forEach((x) => {
-      if (x === t || x.source !== 'sms' || !x.raw) return;
-      const name = P.taughtMerchant(x.raw, hints);
-      if (!name || name === x.merchant) return;
-      x.merchant = state.aliases[P.merchantKey(name)] || name;
-      x.merchantKey = P.merchantKey(x.merchant);
-      if (state.rules[x.merchantKey] || !x.categoryId) x.categoryId = guessCategory(x);
-      n++;
-    });
-    n += reparseUnknown();
-    save(); render();
-    toast(`اتعلمت 👍 ${n ? 'واتصلّحت ' + n + ' رسايل تانية' : 'وهطبّقها على الرسايل الجاية'}`);
-    editTxn(txnId);
   }
 
   // ---------- صفحة تفاصيل الدخل / المصروف ----------
@@ -587,14 +524,7 @@
       (state.accounts.length ? '<optgroup label="الحساب / البطاقة">' + state.accounts.map((a) =>
         `<option value="acc:${esc(a.id)}">${esc(a.icon + ' ' + a.name)}</option>`).join('') + '</optgroup>' : '');
     fsel.value = [...fsel.options].some((o) => o.value === cur) ? cur : 'all';
-    const rules = Object.entries(state.rules);
-    $('#ruleList').innerHTML = rules.length
-      ? rules.sort((a, b) => a[0].localeCompare(b[0])).map(([k, id]) => {
-        const c = cat(id);
-        return `<div class="learn"><div class="who"><b>${esc(k)}</b>
-          <span>${c ? esc(c.icon + ' ' + c.name) : '—'} <button class="btn ghost small" data-delrule="${esc(k)}">نسيان</button></span></div></div>`;
-      }).join('')
-      : '<div class="empty">لسه التطبيق متعلمش أي تاجر</div>';
+    renderBook();
     const k = (ar, en) => `<b>${ar}</b> <span class="en">${en}</span>`;
     $('#autoHelp').innerHTML = `
       <p class="hint">الأيفون مش بيسمح لأي تطبيق يقرا الرسائل. فهنعمل أتمتة في تطبيق <b>الاختصارات</b> بتحفظ كل رسالة بنك في ملف على iCloud لوحدها، وبعدها التطبيق بيقرا الملف ده.</p>
@@ -635,8 +565,8 @@
   }
 
   function renderBadges() {
-    const n = state.txns.filter((t) => !t.categoryId).length;
-    const btn = $('.tabs [data-view="txns"]');
+    const n = state.txns.filter((t) => t.pending || !t.categoryId).length;
+    const btn = $('.tabs [data-view="home"]');
     let b = $('.badge', btn);
     if (n) { if (!b) { b = document.createElement('i'); b.className = 'badge'; btn.appendChild(b); } b.textContent = n; }
     else if (b) b.remove();
@@ -687,14 +617,9 @@
   function editTxn(id) {
     const t = state.txns.find((x) => x.id === id);
     if (!t) return;
-    const unknown = isUnknownPlace(t);
-    const teachHtml = t.raw ? (t.source === 'sms' ? `<div class="teach ${isUnknownPlace(t) ? 'need' : ''}">
-          <div class="hint" style="margin:0">${isUnknownPlace(t) ? '👇 مش عارف اسم المكان. <b>اضغط على السطر اللي فيه اسم المكان</b>، وهتعلّم منه للرسايل الجاية:' : 'اسم المكان غلط؟ اضغط على السطر اللي فيه الاسم الصح:'}</div>
-          ${P.bodyLines(t.raw).map((l, i) => `<button type="button" class="teach-line" data-teach="${esc(t.id)}" data-line="${i}">${esc(l)}</button>`).join('')}
-          ${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : '<div class="hint" style="margin:0">⚠️ الرسالة دي جت من غير اسم المرسل، فاتأكد من سطر "المرسل" في الاختصار.</div>'}
-        </div>` : `<div class="raw">${esc(t.raw)}</div>`) : '';
+    const generic = GENERIC_KEYS.has(t.merchantKey);
     openSheet(`<h2>${esc(t.merchant)}</h2>
-      ${unknown ? teachHtml : ''}
+      ${t.bankName && t.bankName !== t.merchant ? `<div class="hint" style="margin:0">البنك بيكتبه: <bdi>${esc(t.bankName)}</bdi></div>` : ''}
       <div class="grid">
         <label>النوع<select name="type"><option value="expense" ${t.type === 'expense' ? 'selected' : ''}>مصروف</option><option value="income" ${t.type === 'income' ? 'selected' : ''}>دخل</option></select></label>
         <label>المبلغ<input name="amount" type="number" step="0.01" value="${t.amount}" inputmode="decimal"></label>
@@ -703,8 +628,8 @@
       </div>
       <label>القسم<select name="category"><option value="">— غير مصنّف —</option>${catOptions(t.type, t.categoryId)}</select></label>
       ${state.accounts.length ? `<label>الحساب / البطاقة<select name="account">${accOptions(t.accountId)}</select></label>` : ''}
-      <label class="check"><input type="checkbox" name="learn" checked> طبّق الاسم والقسم على كل العمليات من "${esc(t.merchant)}"، وافتكرهم للرسايل الجاية</label>
-      ${unknown ? '' : teachHtml}
+      ${generic ? '' : `<label class="check"><input type="checkbox" name="learn" checked> احفظ الاسم والقسم في دفتر التجار (لكل رسايل <bdi>${esc(t.bankName || t.merchant)}</bdi>)</label>`}
+      ${t.raw ? `<div class="raw">${esc(P.bodyLines(t.raw).join('\n'))}</div>${t.sender ? `<div class="hint" style="margin:0">المرسل: ${esc(t.sender)}</div>` : ''}` : ''}
       <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel">إلغاء</button>
         <button class="btn danger" value="delete" style="margin-inline-start:auto">حذف</button></div>`,
     (fd, action) => {
@@ -716,13 +641,8 @@
         t.amount = Math.abs(parseFloat(fd.get('amount'))) || t.amount;
         const newName = String(fd.get('merchant')).trim();
         if (newName && newName !== t.merchant) {
-          // تصحيح اسم المكان: لو "افتكره" متعلّم، كل الرسايل اللي فاتت واللي جاية بالاسم ده هتتصحح
-          const oldKey = t.merchantKey, newKey = P.merchantKey(newName);
-          if (fd.get('learn') && !GENERIC_KEYS.has(oldKey)) {
-            state.aliases[oldKey] = newName;
-            state.txns.forEach((x) => { if (x.merchantKey === oldKey) { x.merchant = newName; x.merchantKey = newKey; } });
-          }
-          t.merchant = newName; t.merchantKey = newKey;
+          if (fd.get('learn') && !generic) renamePlace(t.merchantKey, newName);
+          else t.merchant = newName; // العملية دي بس
         }
         const d = fd.get('date'); if (d) t.date = d + t.date.slice(10);
         const c = fd.get('category') || null;
@@ -731,10 +651,11 @@
           const na = fd.get('account') || null;
           if (na !== (t.accountId || null)) { t.accountId = na; t.accountLocked = true; }
         }
-        if (c && fd.get('learn')) {
-          const n = learn(t.merchantKey, c, c === 'salary' ? t.amount : undefined);
-          if (n > 0) toast(`اتعلمت 👍 واتصنّفت ${n} عمليات تانية`);
+        if (c && fd.get('learn') && !generic) {
+          const n = learn(t.merchantKey, c);
+          if (n > 1) toast(`اتحفظ في الدفتر 👍 واتصنّفت ${n - 1} عمليات تانية`);
         }
+        t.pending = false;
       }
       state.txns.sort((a, b) => (a.date < b.date ? 1 : -1));
       save(); render();
@@ -1045,6 +966,130 @@
         <div class="bar"><i style="width:${Math.round((wd[i] / wdMax) * 100)}%"></i></div></div>`).join('')}</div>`;
   }
 
+  // ---------- صندوق الرسائل الجديدة ----------
+  const TYPE_WORD = (t) => (isNeutral(t) ? 'تحويل' : t.type === 'income' ? 'دخل' : 'مصروف');
+  function pendingGroups() {
+    const groups = new Map();
+    state.txns.filter((t) => t.pending).forEach((t) => {
+      const k = GENERIC_KEYS.has(t.merchantKey) ? '__one_' + t.id : t.merchantKey; // الأسماء العامة كل رسالة لوحدها
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(t);
+    });
+    return [...groups.entries()];
+  }
+  function dupOf(t) {
+    const d = L.parseDate(t.date);
+    return state.txns.find((x) => x !== t && x.amount === t.amount && x.type === t.type && x.merchantKey === t.merchantKey &&
+      Math.abs(L.parseDate(x.date) - d) <= 864e5);
+  }
+
+  function renderInbox() {
+    const groups = pendingGroups();
+    const newAccs = state.accounts.filter((a) => a.auto);
+    let html = '';
+    if (newAccs.length) {
+      html += `<div class="card alert"><h2>📨 مرسل جديد</h2><p class="hint">سمّي الحساب أو البطاقة اللي بتبعت الرسايل دي (مثلاً "الراجحي").</p>` +
+        newAccs.map((a) => `<div class="learn"><div class="who"><b>${esc(a.name)}</b><button class="btn small primary" data-edit-acc="${esc(a.id)}">سمّيه</button></div></div>`).join('') + '</div>';
+    }
+    if (!groups.length) {
+      $('#inboxList').innerHTML = html + '<div class="card empty">✅ مفيش رسايل جديدة. كل حاجة متأكدة.</div>';
+      return;
+    }
+    const guessed = groups.filter(([, list]) => list[0].categoryId).length;
+    html += `<div class="card"><p class="hint" style="margin:0">لكل مكان: اتأكد من <b>الاسم</b> و<b>القسم</b> واضغط <b>تأكيد</b>. التطبيق هيحفظهم في دفتر التجار، وأي رسالة جاية من نفس المكان هتتسجل لوحدها.</p>
+      ${guessed ? `<button class="btn small" data-confirm-all style="margin-top:8px">✔ أكّد كل اللي ليها قسم (${guessed})</button>` : ''}</div>`;
+    html += groups.map(([k, list]) => {
+      const t = list[0];
+      const generic = GENERIC_KEYS.has(t.merchantKey);
+      const total = list.reduce((a, x) => a + x.amount, 0);
+      return `<div class="card inbox-group" data-key="${esc(k)}">
+        <div class="head"><div><span class="kind-tag ${t.type}">${TYPE_WORD(t)} · ${KIND_LABEL[t.kind] || ''}</span>
+          <div class="bank-name">البنك كاتب: <bdi>${esc(t.bankName || t.merchant)}</bdi></div></div>
+          <b class="${t.type === 'income' ? 'in' : 'out'}">${money(total, t.currency)}</b></div>
+        ${list.map((x) => {
+          const dup = dupOf(x);
+          return `<div class="msg"><span>${dateFmt.format(L.parseDate(x.date))} ${x.date.slice(11, 16)} · <b>${money(x.amount, x.currency)}</b>
+            ${dup ? '<small class="flag">⚠️ ممكن تكون مكررة</small>' : ''}</span>
+            <span><button class="btn ghost small" data-txn="${esc(x.id)}">الرسالة</button><button class="btn ghost small" data-del-txn="${esc(x.id)}" aria-label="حذف">🗑</button></span></div>`;
+        }).join('')}
+        <div class="grid">
+          <label>الاسم<input name="name" value="${esc(state.aliases[t.merchantKey] || t.merchant)}"></label>
+          <label>القسم<select name="cat"><option value="">— اختار —</option>${catOptions(t.type, t.categoryId)}</select></label>
+        </div>
+        ${generic ? '<p class="hint" style="margin:6px 0 0">الرسالة دي من غير اسم مكان واضح، فهتتأكد لوحدها من غير ما تتحفظ في الدفتر.</p>' : ''}
+        <button class="btn primary block" data-confirm="${esc(k)}" style="margin-top:8px">✔ تأكيد${list.length > 1 ? ' (' + list.length + ' رسايل)' : ''}</button>
+      </div>`;
+    }).join('');
+    $('#inboxList').innerHTML = html;
+  }
+
+  function confirmGroup(k, box) {
+    const list = state.txns.filter((t) => t.pending && (k.startsWith('__one_') ? '__one_' + t.id === k : t.merchantKey === k));
+    if (!list.length) return;
+    const name = $('[name=name]', box).value.trim();
+    const c = $('[name=cat]', box).value;
+    if (!c) { toast('اختار القسم الأول'); return; }
+    const key = list[0].merchantKey;
+    if (!GENERIC_KEYS.has(key)) {
+      renamePlace(key, name);
+      learn(key, c);
+    } else list.forEach((t) => { t.categoryId = c; if (name) t.merchant = name; });
+    list.forEach((t) => { t.pending = false; linkToObligation(t); });
+    save(); render();
+    toast('اتأكد 👍');
+  }
+
+  function confirmAllGuessed() {
+    let n = 0;
+    pendingGroups().forEach(([, list]) => {
+      const t = list[0];
+      if (!t.categoryId) return;
+      if (!GENERIC_KEYS.has(t.merchantKey)) learn(t.merchantKey, t.categoryId);
+      list.forEach((x) => { x.pending = false; linkToObligation(x); n++; });
+    });
+    save(); render();
+    toast(`اتأكد ${n} 👍`);
+  }
+
+  // ---------- دفتر التجار ----------
+  function bookEntries() {
+    return Object.keys(state.rules).filter((k) => !GENERIC_KEYS.has(k)).map((k) => {
+      const tx = state.txns.filter((t) => t.merchantKey === k);
+      return { key: k, name: state.aliases[k] || (tx[0] && tx[0].bankName) || k, bank: (tx[0] && tx[0].bankName) || k, cat: cat(state.rules[k]), n: tx.length };
+    }).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  }
+  function renderBook() {
+    const q = ($('#bookSearch') && $('#bookSearch').value.trim().toUpperCase()) || '';
+    const list = bookEntries().filter((e) => !q || e.name.toUpperCase().includes(q) || e.bank.toUpperCase().includes(q));
+    $('#ruleList').innerHTML = list.length ? list.map((e) => `<button class="book-row" data-book="${esc(e.key)}">
+        <span class="ic">${e.cat ? esc(e.cat.icon) : '❓'}</span>
+        <span class="mid"><b>${esc(e.name)}</b><small>${e.cat ? esc(e.cat.name) : 'من غير قسم'}${e.bank !== e.name ? ' · البنك: <bdi>' + esc(e.bank) + '</bdi>' : ''} · ${e.n} عملية</small></span></button>`).join('')
+      : `<div class="empty">${q ? 'مفيش نتايج' : 'الدفتر فاضي. أول ما تأكد رسالة، المكان هيتحفظ هنا.'}</div>`;
+  }
+  function editBook(key) {
+    const e = bookEntries().find((x) => x.key === key);
+    if (!e) return;
+    const type = (state.txns.find((t) => t.merchantKey === key) || {}).type || (e.cat ? e.cat.kind : 'expense');
+    openSheet(`<h2>📒 ${esc(e.name)}</h2>
+      <div class="hint" style="margin:0">البنك بيكتبه: <bdi>${esc(e.bank)}</bdi> · ${e.n} عملية</div>
+      <label>الاسم اللي يظهر<input name="name" value="${esc(e.name)}"></label>
+      <label>القسم<select name="cat">${catOptions(type === 'income' || type === 'expense' ? type : 'expense', state.rules[key])}</select></label>
+      <p class="hint" style="margin:0">أي تعديل هنا بيتطبق على كل عمليات المكان ده، اللي فاتت واللي جاية.</p>
+      <div class="row"><button class="btn primary" value="save">حفظ</button><button class="btn" value="cancel" formnovalidate>إلغاء</button>
+        <button class="btn danger" value="forget" formnovalidate style="margin-inline-start:auto">انسى المكان</button></div>`,
+    (fd, action) => {
+      if (action === 'forget') {
+        if (!confirm('التطبيق هينسى المكان ده، والرسايل الجاية منه هتظهر في الرسايل الجديدة تاني. متأكد؟')) return false;
+        delete state.rules[key]; delete state.aliases[key];
+        state.txns.forEach((t) => { if (t.merchantKey === key) t.merchant = t.bankName || t.merchant; });
+      } else {
+        renamePlace(key, String(fd.get('name')).trim());
+        learn(key, fd.get('cat'));
+      }
+      save(); render();
+    });
+  }
+
   function editObligation(id) {
     const o = id ? state.obligations.find((x) => x.id === id) : null;
     const due = o ? o.nextDue : L.ymd(L.addMonths(new Date(), 1));
@@ -1138,7 +1183,7 @@
     const texts = P.split($('#smsInput').value);
     if (!texts.length) { toast('الصق رسالة الأول'); return; }
     const known = new Set(state.txns.map((t) => hashRaw(t.raw)));
-    const items = texts.map((s) => ({ s, r: P.parse(s, { defaultCurrency: state.settings.currency, hints: state.parseHints }) }));
+    const items = texts.map((s) => ({ s, r: P.parse(s, { defaultCurrency: state.settings.currency }) }));
     const okCount = items.filter((i) => i.r.ok && !known.has(hashRaw(i.r.raw))).length;
     $('#parsePreview').innerHTML = items.map(({ r }) => {
       if (!r.ok) return `<div class="preview-item bad">✗ ${esc(r.reason)}<div class="meta">${esc(r.raw.slice(0, 80))}</div></div>`;
@@ -1161,9 +1206,7 @@
     if (res.paid.length) msg += ` · اتسجّل دفع: ${res.paid.join('، ')}`;
     if (res.newAccounts.length) msg += ` · مرسل جديد: ${res.newAccounts.join('، ')}`;
     toast(msg);
-    const unknown = res.added.find((t) => !t.categoryId);
-    if (res.added.length === 1 && unknown) { show('home'); setTimeout(() => editTxn(unknown.id), 300); }
-    else show(res.added.some((t) => !t.categoryId) ? 'home' : 'txns');
+    show(res.added.some((t) => t.pending) ? 'inbox' : 'home');
   }
 
   /** تقرير لما الجلب ما يضيفش حاجة: عشان نعرف المشكلة فين */
@@ -1218,6 +1261,7 @@
   $('#periodLabel').onclick = () => editPeriod();
   $('#periodSettingsBtn').onclick = () => editPeriod();
   $('#txnSearch').oninput = renderTxns;
+  $('#bookSearch').oninput = renderBook;
   $('#txnFilter').onchange = renderTxns;
   $('#parseBtn').onclick = previewParse;
   $('#sampleBtn').onclick = () => { $('#smsInput').value = sampleText(); previewParse(); };
@@ -1256,8 +1300,6 @@
       $('#chartTip').textContent = hit.dataset.tip;
       return;
     }
-    const tl = e.target.closest('[data-teach]');
-    if (tl) { $('#sheet').close(); teachFromLine(tl.dataset.teach, +tl.dataset.line); return; }
     const det = e.target.closest('[data-detail],[data-sort],#detailBack');
     if (det) {
       if (det.id === 'detailBack') show('home');
@@ -1265,18 +1307,17 @@
       else { detail.sort = det.dataset.sort; renderDetail(); }
       return;
     }
-    const el = e.target.closest('[data-mark-salary],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
+    const el = e.target.closest('[data-confirm],[data-confirm-all],[data-del-txn],[data-book],[data-debt-take],[data-debt-back],[data-edit-debt],[data-add-debt],[data-txn],[data-learn],[data-newcat],[data-edit-acc],[data-add-acc],[data-acc],[data-edit-obl],[data-save-obl],[data-pay-obl],[data-delcat],[data-delrule],[data-go],.bar-row');
     if (!el) return;
     const d = el.dataset;
-    if (d.markSalary) {
-      const t = state.txns.find((x) => x.id === d.markSalary);
-      learn(t.merchantKey, SALARY_CAT, t.amount);
-      t.categoryId = SALARY_CAT;
-      periodAnchor = new Date();
-      save(); render();
-      toast('تمام 👍 الشهر هيبدأ من يوم نزول الراتب');
-      return;
+    if (d.confirm) { confirmGroup(d.confirm, el.closest('.inbox-group')); return; }
+    if (d.confirmAll !== undefined) { confirmAllGuessed(); return; }
+    if (d.delTxn) {
+      if (!confirm('حذف الرسالة دي؟ (مكررة أو مش عملية)')) return;
+      state.txns = state.txns.filter((t) => t.id !== d.delTxn);
+      save(); render(); return;
     }
+    if (d.book) { editBook(d.book); return; }
     if (d.debtTake) debtEntry(d.debtTake, true);
     else if (d.debtBack) debtEntry(d.debtBack, false);
     else if (d.editDebt) editDebt(d.editDebt);
@@ -1306,7 +1347,7 @@
       state.txns.forEach((t) => { if (t.categoryId === d.delcat) t.categoryId = null; });
       Object.keys(state.rules).forEach((k) => { if (state.rules[k] === d.delcat) delete state.rules[k]; });
       save(); render();
-    } else if (d.delrule) { delete state.rules[d.delrule]; save(); render(); }
+    }
     else if (d.go) show(d.go);
     else if (el.classList.contains('bar-row')) {
       const c = cat(d.cat);
@@ -1366,6 +1407,13 @@
     } catch (err) { toast('الملف ده مش نسخة صحيحة'); }
     e.target.value = '';
   };
+  $('#restartBtn').onclick = () => {
+    if (!confirm('هيتمسح كل العمليات، ودفتر التجار والأقسام والأقساط والسلف هيفضلوا زي ما هم. بعدها اضغط "جلب الرسائل" عشان الرسايل تتقري من جديد. متأكد؟')) return;
+    state.txns = [];
+    state.accounts.forEach((a) => { a.auto = false; });
+    save(); periodAnchor = new Date(); render(); show('home');
+    toast('اتمسحت العمليات. اضغط 📥 جلب الرسائل');
+  };
   $('#resetBtn').onclick = () => {
     if (!confirm('هيتمسح كل حاجة نهائياً. متأكد؟')) return;
     state = blank(); save(); render(); toast('اتمسحت البيانات');
@@ -1375,7 +1423,6 @@
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-  if (reparseUnknown()) save();
   render();
   handleIncomingUrl();
 })();

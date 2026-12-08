@@ -1,53 +1,54 @@
 /*
- * محلل رسائل البنك (SMS) — يتعرف على نوع العملية والمبلغ والتاجر والتاريخ.
+ * محلل رسائل البنك (SMS).
+ * بيقرا الرسالة سطر سطر: أول سطر = نوع العملية، وكل سطر بعده بيبدأ بكلمة بتقول هو إيه
+ * (عبر / من / لـ / بـ / مبلغ / لدى / القسط / رسوم ...). مبني على رسايل حقيقية من الراجحي،
+ * ومعاه قراءة عامة احتياطي لأشكال تانية.
  * يعمل في المتصفح (window.SmsParser) وفي Node (module.exports) للاختبارات.
  */
 (function (root) {
   'use strict';
 
+  /** تنضيف: أرقام عربية، أشكال حروف، وحروف خفية (زي علامة الاتجاه اللي قبل التاريخ في الراجحي) */
   function normDigits(s) {
     return String(s || '')
-      // أشكال الحروف العربية "المعروضة" والرموز (زي ﷼) بترجع لحروف عادية
       .normalize('NFKC')
       .replace(/ی/g, 'ي').replace(/ک/g, 'ك')
-      // التطويل والحروف الخفية اللي بتيجي في الرسايل
-      .replace(/[\u0640\u200b-\u200d\u2060\ufeff]/g, '')
-      .replace(/[\u00a0\u2007\u202f]/g, ' ')
+      .replace(/[؜​-‏‪-‮⁠⁦-⁩﻿]/g, '')
+      .replace(/ـ(?=[ء-ي])/g, '') // التطويل جوه الكلمة بس ("لـدى" = "لدى")، مش "لـZAID"
+      .replace(/[   ]/g, ' ')
       .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
       .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
       .replace(/٫/g, '.')
       .replace(/٬/g, ',')
-      .replace(/\r/g, '')
-      .replace(/[‎‏‪-‮]/g, '');
+      .replace(/\r/g, '');
   }
 
-  // رسائل لا تمثل عملية مالية منفذة
+  // رسائل مش عمليات منفذة
   const SKIP_RULES = [
     { re: /رمز\s*(التحقق|التفعيل|الدخول)|كلمة\s*المرور|\bOTP\b|verification\s*code|passcode|one[-\s]?time/i, reason: 'رمز تحقق' },
     { re: /مرفوض|رفض|لم\s*تتم|غير\s*ناجح|declined|rejected|insufficient|failed|unsuccessful/i, reason: 'عملية مرفوضة' },
   ];
 
-  const SALARY_RE = /راتب|رواتب|salary|payroll/i;
-
-  // كل قاعدة: نمط، نوع (دخل/مصروف)، وصف
+  // نوع العملية: بنشوف أول سطر الأول، ولو ما عرفناش بنشوف الرسالة كلها
   const TYPE_RULES = [
-    { re: /استرداد|مسترد|إرجاع|ارجاع|عكس\s*عملية|refund|reversal|reversed|cashback|كاش\s*باك/i, type: 'income', kind: 'refund' },
-    { re: /حوال[ةه]\s*(محلي[ةه]\s*|داخلي[ةه]\s*|فوري[ةه]\s*|دولي[ةه]\s*)?وارد[ةه]|تحويل\s*وارد|وارد[ةه]|incoming|received|credited|إيداع|ايداع|deposit|إضافة|اضافة|تم\s*إضافة|credit(?!\s*card)/i, type: 'income', kind: 'deposit' },
+    { re: /استرداد|مسترد|إرجاع|ارجاع|عكس\s*عملية|refund|reversal|reversed|cashback/i, type: 'income', kind: 'refund' },
+    { re: /راتب|رواتب|salary|payroll/i, type: 'income', kind: 'salary' },
+    { re: /وارد[ةه]|تحويل\s*وارد|إيداع|ايداع|deposit|incoming|received|credited/i, type: 'income', kind: 'deposit' },
+    { re: /قسط|اقساط|أقساط|installment/i, type: 'expense', kind: 'installment' },
     { re: /سحب|withdraw|\bATM\b|صراف/i, type: 'expense', kind: 'withdrawal' },
-    { re: /حوال[ةه]\s*(محلي[ةه]\s*|داخلي[ةه]\s*|فوري[ةه]\s*|دولي[ةه]\s*)?صادر[ةه]|تحويل\s*صادر|صادر[ةه]|transfer\s*(out|to)|outgoing|\bsent\b/i, type: 'expense', kind: 'transfer' },
-    { re: /سداد|فاتور[ةه]|مدفوعات|\bbill\b|sadad|payment/i, type: 'expense', kind: 'bill' },
-    { re: /شراء|مشتريات|purchase|\bPOS\b|نقاط\s*البيع|apple\s*pay|ابل\s*باي|آبل\s*باي|\bmada\b|خصم|debited|\bdebit\b|spent|charged/i, type: 'expense', kind: 'purchase' },
-    { re: /حوال[ةه]|تحويل|transfer/i, type: 'expense', kind: 'transfer' },
+    { re: /صادر[ةه]|تحويل\s*صادر|حوال[ةه]|تحويل|transfer|outgoing/i, type: 'expense', kind: 'transfer' },
+    { re: /مدفوعات|سداد|فاتور[ةه]|\bbill\b|sadad|payment/i, type: 'expense', kind: 'bill' },
+    { re: /شراء|مشتريات|purchase|\bPOS\b|نقاط\s*البيع|خصم|debited|\bdebit\b|spent|charged/i, type: 'expense', kind: 'purchase' },
   ];
+  function detectType(s) {
+    for (const r of TYPE_RULES) if (r.re.test(s)) return { type: r.type, kind: r.kind };
+    return null;
+  }
 
   const CUR = '(SAR|SR|ر\\.?\\s?س\\.?|ريال|EGP|L\\.?E|جنيه|ج\\.?\\s?م\\.?|USD|US\\$|\\$|دولار|AED|درهم|KWD|دينار|EUR|€|يورو)';
   const NUM = '(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)';
-  const AMOUNT_PATTERNS = [
-    { re: new RegExp(CUR + '\\s*[:：]?\\s*' + NUM, 'gi'), cur: 1, num: 2 },
-    { re: new RegExp(NUM + '\\s*' + CUR, 'gi'), cur: 2, num: 1 },
-    { re: new RegExp('(?:بمبلغ|مبلغ|المبلغ|قيمة|amount|amt)\\s*[:：]?\\s*' + NUM, 'gi'), cur: 0, num: 1 },
-  ];
-  const BALANCE_RE = /رصيد|الرصيد|المتاح|متاح|balance|\bbal\b|available|\bavl\b|limit|الحد/i;
+  const RE_CUR_NUM = new RegExp(CUR + '\\s*[:：]?\\s*' + NUM, 'i');
+  const RE_NUM_CUR = new RegExp(NUM + '\\s*' + CUR, 'i');
 
   function normCurrency(c) {
     if (!c) return null;
@@ -61,173 +62,150 @@
     return s;
   }
 
-  function findAmounts(text) {
-    const found = new Map(); // numIndex -> {value, currency, index}
-    for (const p of AMOUNT_PATTERNS) {
-      p.re.lastIndex = 0;
-      let m;
-      while ((m = p.re.exec(text))) {
-        const numStr = m[p.num];
-        const numIndex = m.index + m[0].lastIndexOf(numStr);
-        const value = parseFloat(numStr.replace(/,/g, ''));
-        if (!isFinite(value) || value <= 0) continue;
-        const prev = found.get(numIndex);
-        const currency = p.cur ? normCurrency(m[p.cur]) : null;
-        if (!prev) found.set(numIndex, { value, currency, index: Math.min(m.index, numIndex), numIndex });
-        else if (!prev.currency && currency) prev.currency = currency;
-      }
-    }
-    const list = [...found.values()].sort((a, b) => a.numIndex - b.numIndex);
-    // سياق كل مبلغ = النص من نهاية المبلغ السابق (أو بداية السطر) حتى المبلغ
-    let lastEnd = 0;
-    for (const a of list) {
-      const lineStart = text.lastIndexOf('\n', a.index) + 1;
-      const from = Math.max(lastEnd, lineStart);
-      a.context = text.slice(from, a.numIndex);
-      a.isBalance = BALANCE_RE.test(a.context);
-      lastEnd = a.numIndex + 1;
-    }
-    return list;
+  /** مبلغ من نص: "SAR 285.09" أو "1449.06 SAR" أو "SR 95" */
+  function moneyIn(s, needCurrency) {
+    let m = RE_CUR_NUM.exec(s);
+    if (m) return { value: +m[2].replace(/,/g, ''), currency: normCurrency(m[1]) };
+    m = RE_NUM_CUR.exec(s);
+    if (m) return { value: +m[1].replace(/,/g, ''), currency: normCurrency(m[2]) };
+    if (needCurrency) return null;
+    m = new RegExp('^\\s*' + NUM).exec(s);
+    return m ? { value: +m[1].replace(/,/g, ''), currency: null } : null;
   }
 
-  function detectType(text) {
-    if (SALARY_RE.test(text)) return { type: 'income', kind: 'salary' };
-    let best = null;
-    TYPE_RULES.forEach((r, order) => {
-      const m = r.re.exec(text);
-      if (m && (!best || m.index < best.index)) best = { index: m.index, order, type: r.type, kind: r.kind };
+  /**
+   * عناوين السطور. الترتيب مهم: الأطول/الأدق الأول.
+   * "لـ" و"بـ" و"من" و"عبر" ممكن تيجي لازقة في الكلام من غير نقطتين (زي "لـZAID MARKET" و"من7777").
+   */
+  const FIELD_RULES = [
+    [/^(?:المبلغ\s*المتبقي|المتبقي|remaining)\s*[:：]?\s*(.*)$/i, 'remaining'],
+    [/^(?:الرصيد\s*المتاح|الرصيد|رصيد|المتاح|available\s*balance|balance|avl\.?\s*bal\.?)\s*[:：]?\s*(.*)$/i, 'balance'],
+    [/^(?:الرسوم|رسوم|fees?)\s*[:：]?\s*(.*)$/i, 'fee'],
+    [/^(?:القسط|قيمة\s*القسط)\s*[:：]\s*(.*)$/, 'amount'],
+    [/^(?:المبلغ|مبلغ|بمبلغ|amount|amt)\s*[:：]?\s*(.*)$/i, 'amount'],
+    // "بـSAR 285.09" / "بSR 100" — لازم بعدها عملة أو رقم على طول، عشان "بطاقة" ما تتقريش مبلغ
+    [/^بـ?\s*[:：]?\s*((?:SAR|SR|USD|EGP|AED|KWD|EUR|\$|ريال|ر\.?\s?س|\d).*)$/i, 'amount'],
+    [/^(?:رقم\s*الفاتور[ةه]|رقم\s*العملي[ةه]|المرجع|الخدم[ةه]|ref)\b/i, 'ignore'],
+    [/^(?:لدى|لدي|عند|اسم\s*التاجر|التاجر|merchant|at)\s*[:：]?\s*(.+)$/i, 'merchant'],
+    [/^(?:اسم\s*المفوتر|المفوتر|الجه[ةه]|biller|payee)\s*[:：]?\s*(.+)$/i, 'merchant'],
+    [/^(?:عبر|بطاق[ةه]|البطاق[ةه]|card|via)\s*[:：]?\s*(.+)$/i, 'via'],
+    [/^(?:من|from)\s*[:：]?\s*(.+)$/i, 'from'],
+    [/^(?:لـ|ل(?=[:：;\d\sA-Za-z])|إلى|الى|الي|لصالح|المستفيد|beneficiary|to)\s*[:：]?\s*(.+)$/i, 'to'],
+    [/^(?:في|بتاريخ|التاريخ|تاريخ|date|on)\s*[:：]?\s*(.+)$/i, 'date'],
+  ];
+  const DATE_RE = /\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}/;
+
+  /** "1234;محمد علي" / ";MODERN COMPANY" / "7777" / "KING ROAD BR. DRIVE-UP" */
+  function party(v) {
+    const out = { account: '', name: '' };
+    if (!v) return out;
+    String(v).split(/[;؛]/).map((p) => p.trim()).filter(Boolean).forEach((p) => {
+      if (/^[*xX#\s-]*\d{3,}$/.test(p) && !out.account) out.account = p.replace(/\D/g, '').slice(-4);
+      else if (/\p{L}/u.test(p) && !out.name) out.name = p;
     });
-    return best ? { type: best.type, kind: best.kind } : null;
+    return out;
   }
 
-  const STOP_RE = /(\s+|^)(في|بتاريخ|تاريخ|يوم|بمبلغ|مبلغ|المبلغ|بطاقة|البطاقة|رصيد|الرصيد|المتاح|on|date|amount|card|balance|bal|avl|via|using|with|من\s+بطاقة|عبر)(\s*[:：]|\s+|$).*$/i;
-
-  function cleanMerchant(s) {
-    if (!s) return '';
-    let m = s.split('\n')[0];
-    m = m.replace(STOP_RE, '');
-    m = m.replace(new RegExp(CUR + '\\s*' + NUM + '.*$', 'i'), '');
-    m = m.replace(/[;,،|]\s.*$/, '').replace(/\.\s.*$/, '');
-    m = m.replace(/^[\s:：\-–]+|[\s:：\-–.,،;]+$/g, '');
-    m = m.replace(/^\d+\s*[-–]\s*/, '');
-    // "التاجر الشريك: X" اتلقطت من "التاجر": نشيل بقية العنوان لحد النقطتين
-    m = m.replace(/^[^:：\d]{1,20}[:：]\s*(?=\S)/, ''); // "001 - STC" = "STC" 
-    return m.trim().slice(0, 60);
-  }
-
-  const MERCHANT_LABELS = /(?:^|[\s\n])(?:لدى|لدي|عند|في\s+متجر|المتجر|التاجر|اسم\s+التاجر|merchant|at|@|مكان|المكان|location|place)\s*[:：]?\s*([^\n]+)/i;
-  const FROM_LABEL = /(?:^|[\s\n])(?:من|from|المرسل|sender)\s*[:：]\s*([^\n]+)/i;
-  const FROM_LOOSE = /(?:^|[\s\n])(?:من|from)\s+(?!بطاق|حساب|card|account|your)([^\n]+)/i;
-  const TO_LABEL = /(?:^|[\s\n])(?:إلى|الى|الي|to|المستفيد|beneficiary|لصالح)\s*[:：]?\s*([^\n]+)/i;
-  // الراجحي وغيره: "ل: اسم الجهة" أو "لـ: ..." (لازم نقطتين عشان ما نلقطش أي كلمة بتبدأ بـ ل)
-  const PAY_TO = /(?:^|[\s\n])(?:لـ|ل)\s*[:：]\s*([^\n]+)/;
-  const BILLER = /(?:^|[\s\n])(?:المفوتر|اسم\s+المفوتر|الجهة|الجهه|جهة\s+الدفع|biller|payee)\s*[:：]\s*([^\n]+)/i;
-
-  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const firstLine = (text) => (text.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '');
-
-  /** اللي المستخدم علّمه للتطبيق: كلمة قبل اسم المكان، أو رقم السطر في نوع رسالة معيّن */
-  function fromHints(text, hints) {
-    if (!hints) return '';
-    for (const label of hints.labels || []) {
-      const m = new RegExp('(?:^|[\\s\\n])' + escRe(label) + '\\s*[:：]\\s*([^\\n]+)').exec(text);
-      const c = m && cleanMerchant(m[1]);
-      if (c && /[\p{L}]/u.test(c)) return c;
-    }
-    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-    for (const t of hints.templates || []) {
-      if (lines[0] === t.first && lines[t.idx]) {
-        const c = cleanMerchant(lines[t.idx]);
-        if (c && /[\p{L}]/u.test(c)) return c;
+  function readFields(lines) {
+    const f = { title: lines[0] || '', amount: null, fee: null, balance: null, remaining: null, merchant: '', via: '', from: '', to: '', date: '' };
+    lines.slice(1).forEach((line) => {
+      for (const [re, key] of FIELD_RULES) {
+        const m = re.exec(line);
+        if (!m) continue;
+        const v = (m[1] || '').trim();
+        if (key === 'ignore') return;
+        if (key === 'amount' || key === 'fee' || key === 'balance' || key === 'remaining') {
+          const money = moneyIn(v, false);
+          if (money && f[key] == null) f[key] = money;
+          return;
+        }
+        if (!f[key]) f[key] = v;
+        return;
       }
-    }
-    return '';
+      if (!f.date && DATE_RE.test(line)) f.date = line;
+    });
+    return f;
   }
 
-  function extractMerchant(text, kind, hints) {
-    const taught = fromHints(text, hints);
-    if (taught) return taught;
-    const tries =
-      kind === 'deposit' || kind === 'refund' || kind === 'salary'
-        ? [FROM_LABEL, MERCHANT_LABELS, FROM_LOOSE]
-        : kind === 'transfer'
-        ? [TO_LABEL, PAY_TO, BILLER, MERCHANT_LABELS]
-        : [MERCHANT_LABELS, PAY_TO, BILLER, FROM_LABEL, TO_LABEL, FROM_LOOSE];
-    // تحويل لرقم حساب من غير اسم: نميّزه بآخر 4 أرقام (عشان تقدر تعلّم "ده حسابي الشخصي")
-    const digitsAfter = (re) => {
-      const m = re.exec(text);
-      const d = m && (m[1].match(/\d{3,}/g) || []).pop();
-      return m && !/[\p{L}]{2,}/u.test(m[1].replace(/SA|IBAN|حساب|رقم|account|no/gi, '')) && d ? d.slice(-4) : '';
-    };
-    if (kind === 'transfer') { const d = digitsAfter(TO_LABEL); if (d) return 'تحويل إلى ' + d; }
-    if (kind === 'deposit') { const d = digitsAfter(FROM_LABEL); if (d) return 'تحويل من ' + d; }
+  function cleanName(s) {
+    return String(s || '').replace(/\s+/g, ' ').replace(/^[\s:：\-–.,،;]+|[\s:：\-–,،;]+$/g, '').slice(0, 60).trim();
+  }
+
+  // ---------- قراءة احتياطي لأشكال رسايل تانية (سطر واحد، بنوك تانية) ----------
+  const BALANCE_RE = /رصيد|الرصيد|المتاح|متاح|متبقي|المتبقي|رسوم|balance|\bbal\b|available|\bavl\b|limit|الحد|fee/i;
+  function genericAmount(text) {
+    const re = new RegExp(CUR + '\\s*[:：]?\\s*' + NUM + '|' + NUM + '\\s*' + CUR, 'gi');
+    let m, lastEnd = 0;
+    while ((m = re.exec(text))) {
+      const lineStart = text.lastIndexOf('\n', m.index) + 1;
+      const ctx = text.slice(Math.max(lastEnd, lineStart), m.index);
+      lastEnd = m.index + m[0].length;
+      if (BALANCE_RE.test(ctx)) continue;
+      const v = m[2] || m[3];
+      return { value: +v.replace(/,/g, ''), currency: normCurrency(m[1] || m[4]) };
+    }
+    m = new RegExp('(?:بمبلغ|مبلغ|المبلغ|amount)\\s*[:：]?\\s*' + NUM, 'i').exec(text);
+    return m ? { value: +m[1].replace(/,/g, ''), currency: null } : null;
+  }
+  const STOP_RE = /(\s+|^)(في|بتاريخ|تاريخ|بمبلغ|مبلغ|المبلغ|بطاقة|البطاقة|رصيد|الرصيد|on|date|amount|card|balance|avl|via|using|with|عبر)(\s*[:：]|\s+|$).*$/i;
+  function genericMerchant(text, kind) {
+    const tries = kind === 'deposit' || kind === 'refund' || kind === 'salary'
+      ? [/(?:^|\s)(?:من|from)\s*[:：]?\s*([^\n]+)/i]
+      : [/(?:^|\s)(?:لدى|لدي|عند|at)\s*[:：]?\s*([^\n]+)/i, /(?:^|\s)(?:من|from)\s+(?!بطاق|حساب|card|account|your)([^\n]+)/i];
     for (const re of tries) {
       const m = re.exec(text);
-      if (m) {
-        const c = cleanMerchant(m[1]);
-        // تجاهل لو الناتج رقم بطاقة/حساب فقط
-        if (c && /[\p{L}]/u.test(c) && !/^(بطاقة|حساب|card|account)/i.test(c)) return c;
-      }
+      if (!m) continue;
+      let v = m[1].replace(STOP_RE, '').replace(new RegExp(CUR + '\\s*' + NUM + '.*$', 'i'), '').replace(/\.\s.*$/, '');
+      v = cleanName(v);
+      if (v && /\p{L}/u.test(v)) return v;
     }
     return '';
   }
 
-  const PLACE_WORDS = new Set(('SA SAU KSA SAUDI ARABIA RIYADH RIYAD JEDDAH JEDDA JEDAH DAMMAM MAKKAH MECCA MAKKA MAKAH ' +
-    'MADINAH MEDINA MADINA KHOBAR ALKHOBAR DHAHRAN TAIF ABHA TABUK BURAIDAH BURAYDAH HAIL JAZAN JIZAN NAJRAN QASSIM YANBU JUBAIL ' +
-    'AHSA ALAHSA HOFUF KHAMIS MUSHAIT EG EGY EGYPT CAIRO GIZA ALEXANDRIA AE UAE DUBAI ' +
-    'الرياض جده الدمام مكه المكرمه المدينه المنوره الخبر الظهران الطائف الطايف ابها تبوك بريده حائل جازان نجران القصيم ينبع الجبيل الاحساء ' +
-    'السعوديه القاهره الجيزه الاسكندريه مصر').split(/\s+/));
-
-  function merchantKey(name) {
-    const acct = /^\s*تحويل\s+(إلى|الى|الي|من)\s+(\d{4})\s*$/.exec(String(name || ''));
-    if (acct) return 'تحويل ' + (acct[1] === 'من' ? 'من' : 'الي') + ' ' + acct[2];
-    const k = String(name || '')
-      .toUpperCase()
-      .replace(/[أإآ]/g, 'ا')
-      .replace(/ة/g, 'ه')
-      .replace(/ى/g, 'ي')
-      .replace(/[^\p{L}\s]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    // فروع نفس المكان: نشيل المدينة/الدولة من الآخر ("ZAID MARKET RIYADH SA" = "ZAID MARKET")
-    const words = k.split(' ');
-    while (words.length > 1 && PLACE_WORDS.has(words[words.length - 1])) words.pop();
-    return words.join(' ') || String(name || '').trim().toUpperCase();
+  // ---------- التاريخ ----------
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function toLocalISO(dt) {
+    return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) + 'T' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
+  }
+  function validDate(y, mo, d) {
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+    const dt = new Date(y, mo - 1, d);
+    return dt.getMonth() === mo - 1 ? dt : null;
   }
 
-  function pad(n) { return String(n).padStart(2, '0'); }
-
-  function extractDate(text, now) {
-    now = now || new Date();
-    let y, mo, d, hh = 12, mi = 0, found = false;
-    let m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(text);
-    if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; found = true; }
-    else if ((m = /(?:^|[^\d])(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/.exec(text))) {
-      d = +m[1]; mo = +m[2]; y = +m[3];
-      if (y < 100) y += 2000;
-      if (mo > 12 && d <= 12) { const t = d; d = mo; mo = t; }
-      found = true;
-    } else if ((m = /(?:^|[^\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/.exec(text))) {
-      d = +m[1]; mo = +m[2]; y = now.getFullYear(); found = true;
-    }
-    const t = /(?:^|[^\d])(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?/i.exec(text);
+  /**
+   * تاريخ زي "6/12/26" (يوم/شهر/سنة) أو "26/12/4" (سنة/شهر/يوم) — الراجحي بيستخدم الاتنين.
+   * بنجرب الاحتمالات ونختار الأقرب لوقت وصول الرسالة (أو النهارده).
+   */
+  function readDate(s, ref) {
+    ref = ref || new Date();
+    let hh = 12, mi = 0;
+    const t = /(?:^|[^\d])(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?/i.exec(s);
     if (t) {
       hh = +t[1]; mi = +t[2];
       const ap = (t[3] || '').toUpperCase();
       if ((ap === 'PM' || ap === 'م') && hh < 12) hh += 12;
       if ((ap === 'AM' || ap === 'ص') && hh === 12) hh = 0;
     }
-    if (found && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
-      const dt = new Date(y, mo - 1, d, hh, mi);
-      const diffDays = (dt - now) / 864e5;
-      if (diffDays < 3 && diffDays > -800) return dt;
+    const m = /(\d{1,4})[/.-](\d{1,2})[/.-](\d{1,4})/.exec(s);
+    if (!m) return null;
+    const [a, b, c] = [m[1], m[2], m[3]];
+    const cands = [];
+    if (a.length === 4) cands.push(validDate(+a, +b, +c));
+    else if (c.length === 4) { cands.push(validDate(+c, +b, +a)); cands.push(validDate(+c, +a, +b)); }
+    else {
+      cands.push(validDate(2000 + +c, +b, +a)); // يوم/شهر/سنة
+      cands.push(validDate(2000 + +a, +b, +c)); // سنة/شهر/يوم
     }
-    return now;
-  }
-
-  function extractCard(text) {
-    const m = /(?:بطاق\S*|card|مدى|mada|visa|فيزا|ماستر|master|حساب|account|a\/c)[^\d\n]{0,22}[*xX#]*\s*(\d{4})(?!\d)/i.exec(text);
-    return m ? m[1] : '';
+    let best = null;
+    cands.filter(Boolean).forEach((dt) => {
+      const diff = (dt - ref) / 864e5;
+      if (diff > 3 || diff < -800) return;
+      if (!best || Math.abs(diff) < Math.abs((best - ref) / 864e5)) best = dt;
+    });
+    if (!best) return null;
+    best.setHours(hh, mi);
+    return best;
   }
 
   const MONTHS = {
@@ -244,9 +222,9 @@
     return 0;
   }
 
-  /** يفهم تاريخ "التاريخ الحالي" من اختصارات الأيفون بأي تنسيق شائع (عربي أو إنجليزي). */
+  /** "التاريخ الحالي" من اختصار الأيفون بأي تنسيق شائع (عربي أو إنجليزي) */
   function parseLooseDate(str) {
-    const s = normDigits(str).replace(/[\u00a0\u202f]/g, ' ').trim();
+    const s = normDigits(str).trim();
     if (!s) return null;
     let y, mo, d, m;
     const mNames = Object.keys(MONTHS).concat(['[A-Za-z]{3,9}']).sort((a, b) => b.length - a.length).join('|');
@@ -254,7 +232,7 @@
     else if ((m = new RegExp('(' + mNames + ')\\.?\\s+(\\d{1,2}),?\\s+(\\d{4})', 'i').exec(s)) && monthNum(m[1])) { mo = monthNum(m[1]); d = +m[2]; y = +m[3]; }
     else if ((m = new RegExp('(\\d{1,2})\\s+(' + mNames + ')\\.?,?\\s+(\\d{4})', 'i').exec(s)) && monthNum(m[2])) { d = +m[1]; mo = monthNum(m[2]); y = +m[3]; }
     else if ((m = /(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/.exec(s))) {
-      let a = +m[1], b = +m[2];
+      const a = +m[1], b = +m[2];
       y = +m[3] < 100 ? +m[3] + 2000 : +m[3];
       if (b > 12 && a <= 12) { mo = a; d = b; } else { d = a; mo = b; }
     } else return null;
@@ -270,57 +248,82 @@
     return new Date(y, mo - 1, d, hh, mi);
   }
 
-  function toLocalISO(dt) {
-    return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) + 'T' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
+  /** مفتاح ثابت لاسم المكان: حروف كبيرة، من غير أرقام ورموز. "ALDREES 7" = "ALDREES 12" */
+  function merchantKey(name) {
+    const acct = /^\s*تحويل\s+(إلى|الى|الي|من)\s+(\d{4})\s*$/.exec(String(name || ''));
+    if (acct) return 'تحويل ' + (acct[1] === 'من' ? 'من' : 'الي') + ' ' + acct[2];
+    const k = String(name || '')
+      .toUpperCase()
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/[^\p{L}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return k || String(name || '').trim().toUpperCase();
   }
+
+  const DEFAULT_NAMES = { salary: 'راتب', withdrawal: 'سحب نقدي', deposit: 'إيداع', refund: 'استرداد', transfer: 'تحويل', installment: 'قسط' };
 
   function parse(raw, opts) {
     opts = opts || {};
-    let text = normDigits(raw).trim();
     const out = { ok: false, raw: String(raw || '').trim() };
-    // سطر "وصلت: yyyy-mm-dd hh:mm" بيضيفه اختصار الأيفون = وقت استلام الرسالة
-    // سطر "المرسل: ..." بيضيفه اختصار الأيفون = اسم البنك/الجهة اللي بعتت الرسالة
-    let sender = '';
-    text = text.replace(/^\s*(?:المرسل|sender)\s*[:：]\s*([^\n]*)(?:\n|$)/im, (_, v) => { sender = v.trim(); return ''; }).trim();
-    let received = null;
-    text = text.replace(/^\s*(?:وصلت|وصل|received|date)\s*[:：]?([^\n]*)(?:\n|$)/im, (all, rest) => {
-      received = parseLooseDate(rest);
-      return received ? '' : all;
-    }).trim();
+    let lines = normDigits(raw).split('\n').map((l) => l.trim()).filter((l) => l && !/^-{3,}$/.test(l));
+
+    // سطور الاختصار: "وصلت: <التاريخ الحالي>" و "المرسل: <اسم البنك>"
+    let sender = '', received = null;
+    lines = lines.filter((l) => {
+      let m = /^(?:المرسل|sender)\s*[:：]\s*(.*)$/i.exec(l);
+      if (m) { sender = m[1].trim(); return false; }
+      m = /^(?:وصلت|received)\s*[:：]?\s*(.*)$/i.exec(l);
+      if (m) { received = parseLooseDate(m[1]) || received; return false; }
+      return true;
+    });
+    const text = lines.join('\n');
     if (!text) { out.reason = 'رسالة فارغة'; return out; }
     for (const s of SKIP_RULES) if (s.re.test(text)) { out.reason = s.reason; return out; }
 
-    const amounts = findAmounts(text);
-    const main = amounts.find((a) => !a.isBalance);
-    const bal = amounts.find((a) => a.isBalance);
-    if (!main) { out.reason = 'لم يتم العثور على مبلغ'; return out; }
-
-    const t = detectType(text);
+    const f = readFields(lines);
+    const t = detectType(f.title) || detectType(text);
     if (!t) { out.reason = 'لم يتم التعرف على نوع العملية'; return out; }
 
-    let merchant = extractMerchant(text, t.kind, opts.hints);
-    if (!merchant) {
-      merchant = { salary: 'راتب', withdrawal: 'سحب نقدي', deposit: 'إيداع', refund: 'استرداد', transfer: 'تحويل' }[t.kind] || 'غير معروف';
-    }
+    // المبلغ: من سطر المبلغ، وإلا من أول سطر ("شراء انترنت بـSR 95")، وإلا بحث عام
+    const amount = f.amount || moneyIn(f.title, true) || genericAmount(text);
+    if (!amount || !(amount.value > 0)) { out.reason = 'لم يتم العثور على مبلغ'; return out; }
+
+    // الطرف التاني: اسم المحل أو الشخص أو الجهة
+    const from = party(f.from), to = party(f.to);
+    const titleRest = (re) => cleanName(f.title.replace(re, '').replace(new RegExp('بـ?\\s*' + CUR + '.*$', 'i'), ''));
+    let name = '';
+    if (t.type === 'income') name = from.name || cleanName(f.merchant) || (from.account ? 'تحويل من ' + from.account : '');
+    else if (t.kind === 'transfer') name = to.name || cleanName(f.merchant) || (to.account ? 'تحويل إلى ' + to.account : '');
+    else if (t.kind === 'installment') name = cleanName(f.merchant) || titleRest(/^خصم\s*[:：]?\s*/);
+    else if (t.kind === 'bill') name = cleanName(f.merchant) || to.name || titleRest(/^(?:مدفوعات|سداد\s*فاتور[ةه]|سداد|دفع)\s*[:：]?\s*/);
+    else name = cleanName(f.merchant) || to.name || from.name;
+    if (!name || !/\p{L}/u.test(name)) name = genericMerchant(text, t.kind) || DEFAULT_NAMES[t.kind] || 'غير معروف';
+
+    const via = party(f.via);
+    const ref = received || opts.now || new Date();
+    const date = (f.date && readDate(f.date, ref)) || readDate(text, ref) || received || opts.now || new Date();
 
     Object.assign(out, {
       ok: true,
       type: t.type,
       kind: t.kind,
-      amount: Math.round(main.value * 100) / 100,
-      currency: main.currency || (bal && bal.currency) || opts.defaultCurrency || 'SAR',
-      merchant,
-      merchantKey: merchantKey(merchant),
-      date: toLocalISO(extractDate(text, received || opts.now)),
+      amount: Math.round(amount.value * 100) / 100,
+      currency: amount.currency || opts.defaultCurrency || 'SAR',
+      merchant: name,
+      merchantKey: merchantKey(name),
+      date: toLocalISO(date),
       sender,
-      card: extractCard(text),
-      balance: bal ? bal.value : null,
+      card: via.account || (t.type === 'income' ? to.account : from.account) || '',
+      balance: f.balance ? f.balance.value : null,
+      fee: f.fee ? f.fee.value : null,
     });
     return out;
   }
 
-  // تقسيم نص ملصوق إلى رسائل (سطر فارغ أو --- بين الرسائل)
-  // لو فيه فواصل --- (زي ملف الاختصارات) نقسم عليها بس، غير كده نقسم على السطر الفاضي
+  // تقسيم نص ملصوق إلى رسائل: لو فيه فواصل --- (ملف الاختصارات) نقسم عليها بس، غير كده على السطر الفاضي
   function split(text) {
     const t = '\n' + String(text || '').replace(/\r/g, '') + '\n';
     const re = /^\s*(?:-{3,}|={3,})\s*$/m.test(t) ? /\n\s*(?:-{3,}|={3,})\s*(?=\n)/ : /\n\s*\n/;
@@ -330,24 +333,10 @@
   /** نص الرسالة من غير سطور الاختصار (وصلت/المرسل/---)، مقسّم سطور */
   function bodyLines(raw) {
     return normDigits(raw).split('\n').map((l) => l.trim())
-      .filter((l) => l && !/^-{3,}$/.test(l) && !/^(?:وصلت|وصل|received|المرسل|sender)\s*[:：]/i.test(l));
+      .filter((l) => l && !/^-{3,}$/.test(l) && !/^(?:وصلت|received|المرسل|sender)\s*[:：]/i.test(l));
   }
 
-  /** المستخدم اختار السطر اللي فيه اسم المكان: نطلع منه "قاعدة" نستخدمها في الرسايل الجاية */
-  function hintFromLine(raw, lineIdx) {
-    const lines = bodyLines(raw);
-    const line = lines[lineIdx];
-    if (!line) return null;
-    const m = /^([^:：]{1,25})[:：]\s*(.*)$/.exec(line);
-    if (m && m[2] && /[\p{L}]/u.test(m[2]) && !/\d{4}/.test(m[1])) return { label: m[1].trim(), name: cleanMerchant(m[2]) || m[2].trim() };
-    if (m && !m[2] && lines[lineIdx + 1]) return { label: m[1].trim(), name: cleanMerchant(lines[lineIdx + 1]) };
-    return { template: { first: lines[0], idx: lineIdx }, name: cleanMerchant(line) || line };
-  }
-
-  /** اسم المكان من القواعد اللي المستخدم علّمها بس */
-  const taughtMerchant = (raw, hints) => fromHints(bodyLines(raw).join('\n'), hints);
-
-  const api = { parse, split, merchantKey, normDigits, parseLooseDate, bodyLines, hintFromLine, taughtMerchant };
+  const api = { parse, split, merchantKey, normDigits, parseLooseDate, bodyLines };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SmsParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);

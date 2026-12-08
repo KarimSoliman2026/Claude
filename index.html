@@ -109,6 +109,12 @@
       </div>
     </section>
 
+    <!-- الرسائل الجديدة -->
+    <section id="view-inbox" class="view">
+      <div class="detail-head"><button class="btn small" data-go="home">→ رجوع</button><h2>📥 الرسائل الجديدة</h2></div>
+      <div id="inboxList"></div>
+    </section>
+
     <!-- تفاصيل الدخل / المصروف -->
     <section id="view-detail" class="view">
       <div class="detail-head"><button class="btn small" id="detailBack">→ رجوع</button><h2 id="detailTitle"></h2></div>
@@ -179,7 +185,9 @@
         </form>
       </div>
       <div class="card">
-        <h2>التجار اللي اتعلمهم التطبيق</h2>
+        <h2>📒 دفتر التجار</h2>
+        <p class="hint">كل مكان أكّدته: الاسم اللي يظهر وقسمه. التطبيق ما بيغيّرش حاجة هنا لوحده. اضغط على أي مكان عشان تعدّله.</p>
+        <input type="search" id="bookSearch" placeholder="دوّر في الدفتر…" style="margin-bottom:8px">
         <div id="ruleList"></div>
       </div>
       <div class="card">
@@ -192,6 +200,7 @@
         <div class="row">
           <button class="btn primary" id="exportBtn">تصدير نسخة</button>
           <label class="btn ghost">استيراد نسخة<input type="file" id="importFile" accept="application/json" hidden></label>
+          <button class="btn" id="restartBtn">🔄 ابدأ العمليات من جديد</button>
           <button class="btn danger" id="resetBtn">مسح كل البيانات</button>
         </div>
       </div>
