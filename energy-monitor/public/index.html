@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Energy Monitor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">⚡ Energy Monitor</div>
+  <nav>
+    <button data-tab="dash" class="on">Dashboard</button>
+    <button data-tab="alarms">Alarms <span id="alarmBadge" class="badge" hidden>0</span></button>
+    <button data-tab="billing">Billing</button>
+  </nav>
+  <div class="right">
+    <select id="customer"><option value="">All customers</option></select>
+    <label class="snd"><input type="checkbox" id="sound"> 🔔</label>
+    <span id="conn" class="dot off" title="live connection"></span>
+  </div>
+</header>
+
+<main>
+<section id="tab-dash">
+  <div class="kpis">
+    <div class="kpi"><span>Live demand</span><b id="kLive">–</b><i>kW</i></div>
+    <div class="kpi"><span id="kRangeLbl">Energy today</span><b id="kEnergy">–</b><i>kWh</i></div>
+    <div class="kpi"><span>Meters online</span><b id="kOnline">–</b></div>
+    <div class="kpi"><span>Active alarms</span><b id="kAlarms">–</b></div>
+  </div>
+  <div class="range">
+    <button data-range="today" class="on">Today</button><button data-range="7d">7 days</button>
+    <button data-range="30d">30 days</button><button data-range="90d">90 days</button>
+  </div>
+  <div class="grid">
+    <div class="card"><h3>Where is the energy going? <small>by load type</small></h3><div class="chartbox"><canvas id="cCat"></canvas></div></div>
+    <div class="card"><h3>Top consuming meters</h3><div class="chartbox"><canvas id="cMeter"></canvas></div></div>
+    <div class="card wide"><h3>Consumption over time</h3><div class="chartbox"><canvas id="cTime"></canvas></div></div>
+    <div class="card wide"><h3>Live meters</h3><div id="meterTable"></div></div>
+  </div>
+</section>
+
+<section id="tab-alarms" hidden>
+  <div class="bar"><h2>Annunciator</h2>
+    <button id="ackAll">Acknowledge all</button>
+    <label><input type="checkbox" id="showHist"> show history</label></div>
+  <div id="annun" class="annun"></div>
+  <table id="alarmTable"><thead><tr><th>Time</th><th>Customer</th><th>Meter</th><th>Alarm</th><th>Severity</th><th>State</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section id="tab-billing" hidden>
+  <div class="bar no-print"><h2>Billing report</h2>
+    <input type="month" id="month">
+    <button id="loadBill">Generate</button>
+    <button id="printBill">Print / Save PDF</button>
+    <a id="csvBill" class="btn" href="#">Download CSV</a>
+  </div>
+  <div id="billOut"></div>
+  <div class="foot no-print" id="storage"></div>
+</section>
+</main>
+<script src="chart.umd.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "energy-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Power meter monitoring: dashboards, annunciator alarms, billing reports (Modbus TCP / Schneider)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "chart.js": "^4.6.3",
+    "express": "^5.3.0",
+    "modbus-serial": "^8.0.25",
+    "ws": "^8.23.3"
+  }
+}
